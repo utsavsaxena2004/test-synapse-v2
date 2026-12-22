@@ -101,6 +101,48 @@ def resolve_model_identifier(model_name: str) -> str:
     return f"google:{cleaned}"
 
 
+def build_model_with_api_key(
+    configured_model: str,
+    *,
+    provider: str,
+    api_key: str,
+    tier: str = "fast",
+) -> Model:
+    """Instantiate a PydanticAI Model with an explicit per-job API key (no os.environ mutation)."""
+    resolved = resolve_model_identifier(configured_model)
+    cfg_provider, cfg_name = resolved.split(":", 1) if ":" in resolved else ("google", resolved)
+    norm_provider = provider.strip().lower()
+
+    if norm_provider == "google":
+        from pydantic_ai.models.google import GoogleModel
+        from pydantic_ai.providers.google import GoogleProvider
+
+        model_name = cfg_name if cfg_provider == "google" else (
+            "gemini-2.5-flash" if tier == "fast" else "gemini-2.5-pro"
+        )
+        return GoogleModel(model_name, provider=GoogleProvider(api_key=api_key))
+
+    if norm_provider == "openai":
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.providers.openai import OpenAIProvider
+
+        model_name = cfg_name if cfg_provider == "openai" else (
+            "gpt-4.1-mini" if tier == "fast" else "gpt-4.1"
+        )
+        return OpenAIChatModel(model_name, provider=OpenAIProvider(api_key=api_key))
+
+    if norm_provider == "anthropic":
+        from pydantic_ai.models.anthropic import AnthropicModel
+        from pydantic_ai.providers.anthropic import AnthropicProvider
+
+        model_name = cfg_name if cfg_provider == "anthropic" else (
+            "claude-haiku-4-5" if tier == "fast" else "claude-sonnet-4-5"
+        )
+        return AnthropicModel(model_name, provider=AnthropicProvider(api_key=api_key))
+
+    raise ValueError(f"Unsupported BYOK provider: {provider}")
+
+
 def _extract_tokens(run_result: Any) -> int:
     try:
         usage = run_result.usage
@@ -180,16 +222,32 @@ class PydanticAIAgentBundle:
         *,
         fast_model: ModelLike | None = None,
         reasoning_model: ModelLike | None = None,
+        byok_override: tuple[str, str] | None = None,
     ) -> None:
         self._settings = settings or get_settings()
-        _sync_provider_env(self._settings)
 
-        resolved_fast: ModelLike = fast_model or resolve_model_identifier(
-            self._settings.fast_model
-        )
-        resolved_reasoning: ModelLike = reasoning_model or resolve_model_identifier(
-            self._settings.reasoning_model
-        )
+        if byok_override is not None:
+            byok_provider, byok_key = byok_override
+            resolved_fast: ModelLike = fast_model or build_model_with_api_key(
+                self._settings.fast_model,
+                provider=byok_provider,
+                api_key=byok_key,
+                tier="fast",
+            )
+            resolved_reasoning: ModelLike = reasoning_model or build_model_with_api_key(
+                self._settings.reasoning_model,
+                provider=byok_provider,
+                api_key=byok_key,
+                tier="reasoning",
+            )
+        else:
+            _sync_provider_env(self._settings)
+            resolved_fast = fast_model or resolve_model_identifier(
+                self._settings.fast_model
+            )
+            resolved_reasoning = reasoning_model or resolve_model_identifier(
+                self._settings.reasoning_model
+            )
 
         self.planner_agent: Agent[None, ResearchPlan] = Agent(
             model=resolved_fast,

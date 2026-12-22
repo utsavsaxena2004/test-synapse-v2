@@ -29,6 +29,7 @@ from app.rag.retriever import HybridRetriever
 from app.rag.store import ChunkStore
 from app.services.event_bus import JobEventBus
 from app.services.mcp_client import MCPResearchClient
+from app.services.rate_limit import consume_ephemeral_byok_key
 
 logger = structlog.get_logger(__name__)
 
@@ -58,10 +59,11 @@ def build_production_workflow(
     event_callback: EventCallback,
     checkpointer: Any,
     enable_hitl_review: bool,
+    byok_override: tuple[str, str] | None = None,
 ) -> Any:
     """Construct the production LangGraph workflow wired to DB, MCP, RAG, and EventBus."""
     deps = ResearchWorkflowDeps(
-        agents=PydanticAIAgentBundle(settings=settings),
+        agents=PydanticAIAgentBundle(settings=settings, byok_override=byok_override),
         mcp_client=MCPResearchClient(settings=settings),
         settings=settings,
         session_factory=session_factory,
@@ -131,7 +133,7 @@ def _extract_job_runtime_options(
             cfg.get("critic_pass_threshold", settings.critic_pass_threshold)
         ),
         "enable_hitl_review": bool(cfg.get("enable_hitl_review", False)),
-        "allow_pdf_ingestion": bool(cfg.get("allow_pdf_ingestion", True)),
+        "allow_pdf_ingestion": bool(cfg.get("allow_pdf_ingestion", False)),
     }
 
 
@@ -287,13 +289,17 @@ async def run_research_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
     )
 
     try:
-        workflow = workflow_factory(
-            settings=settings,
-            session_factory=session_factory,
-            event_callback=_make_event_callback(event_bus, job_uuid),
-            checkpointer=checkpointer,
-            enable_hitl_review=options["enable_hitl_review"],
-        )
+        byok_override = await consume_ephemeral_byok_key(ctx.get("event_redis"), job_uuid)
+        wf_kwargs: dict[str, Any] = {
+            "settings": settings,
+            "session_factory": session_factory,
+            "event_callback": _make_event_callback(event_bus, job_uuid),
+            "checkpointer": checkpointer,
+            "enable_hitl_review": options["enable_hitl_review"],
+        }
+        if byok_override is not None:
+            wf_kwargs["byok_override"] = byok_override
+        workflow = workflow_factory(**wf_kwargs)
         config = {"configurable": {"thread_id": job_id}}
         initial_state: ResearchGraphState = {
             "job_id": job_id,
@@ -450,13 +456,17 @@ async def resume_research_job(
 
     try:
         # Compile with enable_hitl_review=False so Critic loops run without pausing again
-        workflow = workflow_factory(
-            settings=settings,
-            session_factory=session_factory,
-            event_callback=_make_event_callback(event_bus, job_uuid),
-            checkpointer=checkpointer,
-            enable_hitl_review=False,
-        )
+        byok_override = await consume_ephemeral_byok_key(ctx.get("event_redis"), job_uuid)
+        wf_kwargs: dict[str, Any] = {
+            "settings": settings,
+            "session_factory": session_factory,
+            "event_callback": _make_event_callback(event_bus, job_uuid),
+            "checkpointer": checkpointer,
+            "enable_hitl_review": False,
+        }
+        if byok_override is not None:
+            wf_kwargs["byok_override"] = byok_override
+        workflow = workflow_factory(**wf_kwargs)
         config = {"configurable": {"thread_id": job_id}}
 
         existing_snapshot = await workflow.aget_state(config)

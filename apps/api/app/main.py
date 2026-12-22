@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.routes.chat import router as chat_router
-from app.api.routes.jobs import public_router
+from app.api.routes.jobs import public_router, quota_router
 from app.api.routes.jobs import router as jobs_router
 from app.config import get_settings
 from app.db.session import close_db, get_engine, get_session_factory
@@ -74,6 +74,7 @@ def create_app() -> FastAPI:
     app.include_router(jobs_router)
     app.include_router(chat_router)
     app.include_router(public_router)
+    app.include_router(quota_router)
 
     @app.get("/", tags=["meta"])
     async def root() -> dict[str, Any]:

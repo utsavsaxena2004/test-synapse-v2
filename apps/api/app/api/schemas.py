@@ -17,7 +17,7 @@ class CreateJobRequest(BaseModel):
     max_papers_per_run: int | None = Field(default=None, ge=1, le=25)
     critic_pass_threshold: float | None = Field(default=None, ge=0.0, le=10.0)
     enable_hitl_review: bool = False
-    allow_pdf_ingestion: bool = True
+    allow_pdf_ingestion: bool = False
 
     @field_validator("topic")
     @classmethod
@@ -146,3 +146,10 @@ class ChatTurnResponse(BaseModel):
     user_message: ChatMessageResponse
     assistant_message: ChatMessageResponse
     grounded: bool
+
+
+class QuotaResponse(BaseModel):
+    used: int
+    remaining: int
+    limit: int
+    reset_in_seconds: int

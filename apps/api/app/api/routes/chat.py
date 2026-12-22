@@ -4,12 +4,13 @@ import uuid
 from typing import Annotated, Any, Protocol
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.factory import PydanticAIAgentBundle
 from app.agents.schemas import CitationRef, DossierChatAnswer
+from app.api.routes.jobs import _enforce_job_owner
 from app.api.schemas import (
     ChatHistoryResponse,
     ChatMessageRequest,
@@ -21,6 +22,7 @@ from app.db.models import JobChatMessage, JobStatus, ResearchJob
 from app.db.session import get_db
 from app.rag.retriever import HybridRetriever
 from app.rag.schemas import HybridSearchQuery, HybridSearchResponse, RetrievedChunk
+from app.services.rate_limit import sanitize_session_id, validate_byok_headers
 
 logger = structlog.get_logger(__name__)
 
@@ -50,8 +52,18 @@ def get_chat_retriever() -> ChatRetrieverLike:
     return HybridRetriever()
 
 
-def get_chat_agent() -> ChatAgentLike:
-    return PydanticAIAgentBundle(settings=get_settings())
+def get_chat_agent(
+    x_llm_key: Annotated[str | None, Header(alias="X-Synapse-LLM-Key")] = None,
+    x_llm_provider: Annotated[str | None, Header(alias="X-Synapse-LLM-Provider")] = None,
+) -> ChatAgentLike:
+    try:
+        byok_creds = validate_byok_headers(x_llm_key, x_llm_provider)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    return PydanticAIAgentBundle(settings=get_settings(), byok_override=byok_creds)
 
 
 def filter_verified_citations(
@@ -103,11 +115,14 @@ def _to_chat_response(msg: JobChatMessage) -> ChatMessageResponse:
 async def get_job_chat_history(
     job_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
+    x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> ChatHistoryResponse:
     """Return persisted follow-up Q&A history for a research job."""
+    session_id = sanitize_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    _enforce_job_owner(job, session_id)
 
     rows = list(
         (
@@ -133,11 +148,14 @@ async def post_job_chat_message(
     db: Annotated[AsyncSession, Depends(get_db)],
     retriever: Annotated[ChatRetrieverLike, Depends(get_chat_retriever)],
     chat_agent: Annotated[ChatAgentLike, Depends(get_chat_agent)],
+    x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> ChatTurnResponse:
     """Answer a follow-up question strictly grounded in the job's approved pgvector chunks."""
+    session_id = sanitize_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    _enforce_job_owner(job, session_id)
 
     if job.status != JobStatus.COMPLETED:
         raise HTTPException(

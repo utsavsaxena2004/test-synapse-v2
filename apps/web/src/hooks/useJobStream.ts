@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { buildJobStreamUrl } from "../lib/api";
+import { buildSynapseHeaders } from "../lib/session";
 import type { StreamEvent } from "../types/synapse";
 
 export type StreamConnectionState =
@@ -227,6 +228,7 @@ export function useJobStream({
             method: "GET",
             headers: {
               Accept: "text/event-stream",
+              ...buildSynapseHeaders(),
               ...(lastEventIdRef.current
                 ? { "Last-Event-ID": lastEventIdRef.current }
                 : {}),

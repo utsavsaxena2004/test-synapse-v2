@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CheckCircle2,
   Cpu,
+  KeyRound,
   Pencil,
   Plus,
   RotateCcw,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { ByokSettingsModal } from "@/components/ByokSettingsModal";
 import { HitlApprovalPanel } from "@/components/HitlApprovalPanel";
 import { JobLauncher } from "@/components/JobLauncher";
 import { LiveEventTimeline } from "@/components/LiveEventTimeline";
@@ -22,6 +24,7 @@ import {
   SynapseApiError,
   approveSources,
   createJob,
+  getDailyQuota,
   getJob,
   listJobEvents,
   listJobs,
@@ -37,10 +40,12 @@ import {
   formatScore,
   pickInitialJobId,
 } from "@/lib/formatters";
+import { type ByokConfig, getByokConfig } from "@/lib/session";
 import type {
   CreateJobInput,
   JobDetail,
   JobSummary,
+  QuotaStatus,
   StreamEvent,
 } from "@/types/synapse";
 
@@ -70,7 +75,20 @@ export function SynapseWorkbench() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
 
+  const [quota, setQuota] = useState<QuotaStatus | null>(null);
+  const [byokConfig, setByokConfig] = useState<ByokConfig | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
   const isSelectedSample = isSampleJobId(selectedJobId);
+
+  const refreshQuota = useCallback(async () => {
+    try {
+      const q = await getDailyQuota();
+      setQuota(q);
+    } catch {
+      // Backend may be offline during initial static browsing
+    }
+  }, []);
 
   const refreshJobs = useCallback(async () => {
     setLoadingJobs(true);
@@ -123,6 +141,8 @@ export function SynapseWorkbench() {
   }, []);
 
   useEffect(() => {
+    setByokConfig(getByokConfig());
+    void refreshQuota();
     void (async () => {
       setLoadingJobs(true);
       try {
@@ -138,7 +158,7 @@ export function SynapseWorkbench() {
         setLoadingJobs(false);
       }
     })();
-  }, [selectJob]);
+  }, [selectJob, refreshQuota]);
 
   const shouldStream =
     selectedJob !== null &&
@@ -173,7 +193,7 @@ export function SynapseWorkbench() {
     setSubmitError(null);
     try {
       const created = await createJob(input);
-      await refreshJobs();
+      await Promise.all([refreshJobs(), refreshQuota()]);
       await selectJob(created.id);
     } catch (err) {
       const message =
@@ -268,6 +288,25 @@ export function SynapseWorkbench() {
           </button>
 
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                void refreshQuota();
+                setSettingsOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/45 hover:text-cyan-200"
+            >
+              <KeyRound
+                className={
+                  byokConfig ? "h-3.5 w-3.5 text-emerald-400" : "h-3.5 w-3.5 text-cyan-400"
+                }
+              />
+              {byokConfig
+                ? `BYOK (${byokConfig.provider})`
+                : quota
+                  ? `${quota.remaining}/${quota.limit} Free Runs`
+                  : "API Key"}
+            </button>
             {selectedJob && (
               <>
                 <button
@@ -508,6 +547,16 @@ export function SynapseWorkbench() {
           )}
         </section>
       </main>
+
+      <ByokSettingsModal
+        open={settingsOpen}
+        quota={quota}
+        onClose={() => setSettingsOpen(false)}
+        onChange={(next) => {
+          setByokConfig(next);
+          void refreshQuota();
+        }}
+      />
     </div>
   );
 }

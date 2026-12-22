@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     max_research_loops: int = Field(default=2, ge=0, le=5)
     max_papers_per_run: int = Field(default=8, ge=1, le=25)
     critic_pass_threshold: float = Field(default=7.5, ge=0.0, le=10.0)
+    free_daily_job_limit: int = Field(default=3, ge=1, le=1000)
 
     @property
     def cors_origins_list(self) -> list[str]:

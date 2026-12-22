@@ -1,12 +1,16 @@
 import type {
   ApproveSourcesResponse,
+  ChatHistoryResponse,
+  ChatTurnResponse,
   CreateJobInput,
   JobCreateResponse,
   JobDetail,
   JobEventListResponse,
   JobListResponse,
   JobStatus,
+  QuotaStatus,
 } from "../types/synapse";
+import { buildSynapseHeaders } from "./session";
 
 export class SynapseApiError extends Error {
   readonly status: number;
@@ -47,6 +51,7 @@ async function requestJson<T>(
   path: string,
   init: RequestInit = {},
   baseUrl?: string,
+  options?: { includeByok?: boolean },
 ): Promise<T> {
   const base = resolveApiBaseUrl(baseUrl);
   const target = base ? `${base}${path}` : path;
@@ -55,6 +60,7 @@ async function requestJson<T>(
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...buildSynapseHeaders({ includeByok: options?.includeByok }),
       ...(init.headers ?? {}),
     },
     cache: "no-store",
@@ -89,6 +95,7 @@ export function createJob(
       body: JSON.stringify(input),
     },
     baseUrl,
+    { includeByok: true },
   );
 }
 
@@ -148,6 +155,7 @@ export function approveSources(
       body: JSON.stringify({ approved_external_ids: approvedExternalIds }),
     },
     baseUrl,
+    { includeByok: true },
   );
 }
 
@@ -184,8 +192,8 @@ export function getPublicReport(
 export function getJobChatHistory(
   jobId: string,
   baseUrl?: string,
-): Promise<import("../types/synapse").ChatHistoryResponse> {
-  return requestJson<import("../types/synapse").ChatHistoryResponse>(
+): Promise<ChatHistoryResponse> {
+  return requestJson<ChatHistoryResponse>(
     `/api/v1/jobs/${encodeURIComponent(jobId)}/chat`,
     { method: "GET" },
     baseUrl,
@@ -196,13 +204,18 @@ export function sendJobChatMessage(
   jobId: string,
   question: string,
   baseUrl?: string,
-): Promise<import("../types/synapse").ChatTurnResponse> {
-  return requestJson<import("../types/synapse").ChatTurnResponse>(
+): Promise<ChatTurnResponse> {
+  return requestJson<ChatTurnResponse>(
     `/api/v1/jobs/${encodeURIComponent(jobId)}/chat`,
     {
       method: "POST",
       body: JSON.stringify({ question }),
     },
     baseUrl,
+    { includeByok: true },
   );
+}
+
+export function getDailyQuota(baseUrl?: string): Promise<QuotaStatus> {
+  return requestJson<QuotaStatus>("/api/v1/quota", { method: "GET" }, baseUrl);
 }

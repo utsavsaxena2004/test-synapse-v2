@@ -203,3 +203,10 @@ export interface ChatTurnResponse {
   assistant_message: ChatMessage;
   grounded: boolean;
 }
+
+export interface QuotaStatus {
+  used: number;
+  remaining: number;
+  limit: number;
+  reset_in_seconds: number;
+}

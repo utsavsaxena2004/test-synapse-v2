@@ -10,7 +10,7 @@ import redis.asyncio as redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.api.routes.jobs import get_arq_pool, get_event_bus
+from app.api.routes.jobs import get_arq_pool, get_event_bus, get_redis_client
 from app.config import Settings
 from app.db.models import JobStatus, ResearchJob, Source, SourceType
 from app.db.session import get_db
@@ -51,6 +51,7 @@ async def v21_env() -> AsyncGenerator[dict[str, Any], None]:
     app.dependency_overrides[get_db] = _override_get_db
     app.dependency_overrides[get_event_bus] = lambda: event_bus
     app.dependency_overrides[get_arq_pool] = lambda: arq_pool
+    app.dependency_overrides[get_redis_client] = lambda: redis_client
 
     tracked_jobs: list[uuid.UUID] = []
 
@@ -377,3 +378,148 @@ async def test_dossier_chat_filters_hallucinated_citations_and_persists_history(
     assert hist_resp.status_code == 200
     messages = hist_resp.json()["messages"]
     assert [m["role"] for m in messages] == ["user", "assistant"]
+
+
+async def test_session_scoping_rate_limiting_and_ephemeral_byok(
+    v21_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.services.rate_limit import (
+        byok_redis_key,
+        consume_ephemeral_byok_key,
+        rate_limit_redis_key,
+    )
+
+    client: httpx.AsyncClient = v21_env["client"]
+    redis_client: redis.Redis = v21_env["redis"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+
+    monkeypatch.setenv("FREE_DAILY_JOB_LIMIT", "2")
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+
+    session_a = f"sess-a-{uuid.uuid4().hex[:12]}"
+    session_b = f"sess-b-{uuid.uuid4().hex[:12]}"
+    day_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    rl_key_a = rate_limit_redis_key(f"session:{session_a}", day_str)
+
+    try:
+        # Initial quota for session A
+        q0 = await client.get("/api/v1/quota", headers={"X-Synapse-Session-Id": session_a})
+        assert q0.status_code == 200
+        assert q0.json()["limit"] == 2
+        assert q0.json()["remaining"] == 2
+
+        # Run 1 & 2 succeed and consume quota
+        r1 = await client.post(
+            "/api/v1/jobs",
+            headers={"X-Synapse-Session-Id": session_a},
+            json={"topic": "First quota run"},
+        )
+        assert r1.status_code == 202
+        j1 = v21_env["track"](r1.json()["id"])
+
+        r2 = await client.post(
+            "/api/v1/jobs",
+            headers={"X-Synapse-Session-Id": session_a},
+            json={"topic": "Second quota run"},
+        )
+        assert r2.status_code == 202
+        v21_env["track"](r2.json()["id"])
+
+        # Run 3 blocked with 429 + Retry-After
+        r3 = await client.post(
+            "/api/v1/jobs",
+            headers={"X-Synapse-Session-Id": session_a},
+            json={"topic": "Third run should hit rate limit"},
+        )
+        assert r3.status_code == 429
+        assert int(r3.headers["retry-after"]) > 0
+
+        # Invalid BYOK provider rejected cleanly with 422
+        bad_byok = await client.post(
+            "/api/v1/jobs",
+            headers={
+                "X-Synapse-Session-Id": session_a,
+                "X-Synapse-LLM-Provider": "invalid-vendor",
+                "X-Synapse-LLM-Key": "sk-test-1234567890",
+            },
+            json={"topic": "Invalid BYOK vendor test"},
+        )
+        assert bad_byok.status_code == 422
+
+        # Valid BYOK bypasses daily quota, stores key ONLY in Redis, never in Postgres
+        secret_key = "sk-ephemeral-byok-secret-value"
+        r_byok = await client.post(
+            "/api/v1/jobs",
+            headers={
+                "X-Synapse-Session-Id": session_a,
+                "X-Synapse-LLM-Provider": "openai",
+                "X-Synapse-LLM-Key": secret_key,
+            },
+            json={"topic": "BYOK bypass run"},
+        )
+        assert r_byok.status_code == 202
+        j_byok = v21_env["track"](r_byok.json()["id"])
+
+        async with session_factory() as session:
+            db_job = await session.get(ResearchJob, j_byok)
+            assert db_job is not None
+            assert secret_key not in str(db_job.config_json)
+            assert db_job.owner_id == session_a
+
+        # Key exists ephemerally in Redis and is deleted immediately on consume
+        raw_exists = await redis_client.exists(byok_redis_key(j_byok))
+        assert raw_exists == 1
+        consumed = await consume_ephemeral_byok_key(redis_client, j_byok)
+        assert consumed == ("openai", secret_key)
+        assert await redis_client.exists(byok_redis_key(j_byok)) == 0
+
+        # Session B cannot see or fetch Session A's jobs
+        list_a = (
+            await client.get("/api/v1/jobs", headers={"X-Synapse-Session-Id": session_a})
+        ).json()
+        list_b = (
+            await client.get("/api/v1/jobs", headers={"X-Synapse-Session-Id": session_b})
+        ).json()
+        assert len(list_a["items"]) == 3
+        assert len(list_b["items"]) == 0
+        assert (
+            await client.get(
+                f"/api/v1/jobs/{j1}",
+                headers={"X-Synapse-Session-Id": session_b},
+            )
+        ).status_code == 404
+    finally:
+        await redis_client.delete(rl_key_a)
+        get_settings.cache_clear()
+
+
+def test_build_model_with_api_key_does_not_mutate_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from app.agents.factory import build_model_with_api_key
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    openai_model = build_model_with_api_key(
+        "gemini-4-hydrogen",
+        provider="openai",
+        api_key="sk-isolated-test-key",
+        tier="fast",
+    )
+    assert "gpt-4.1-mini" in str(openai_model.model_name)
+    assert "OPENAI_API_KEY" not in os.environ
+
+    anthropic_model = build_model_with_api_key(
+        "gemini-4-carbon",
+        provider="anthropic",
+        api_key="sk-ant-isolated-test-key",
+        tier="reasoning",
+    )
+    assert "claude-sonnet-4-5" in str(anthropic_model.model_name)
+    assert "ANTHROPIC_API_KEY" not in os.environ
