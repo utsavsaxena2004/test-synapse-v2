@@ -150,3 +150,33 @@ export function approveSources(
     baseUrl,
   );
 }
+
+export function toggleJobVisibility(
+  jobId: string,
+  isPublic: boolean,
+  baseUrl?: string,
+): Promise<{ job_id: string; is_public: boolean; public_url: string | null }> {
+  return requestJson<{
+    job_id: string;
+    is_public: boolean;
+    public_url: string | null;
+  }>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/visibility`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ is_public: isPublic }),
+    },
+    baseUrl,
+  );
+}
+
+export function getPublicReport(
+  jobId: string,
+  baseUrl?: string,
+): Promise<JobDetail> {
+  return requestJson<JobDetail>(
+    `/api/v1/public/reports/${encodeURIComponent(jobId)}`,
+    { method: "GET" },
+    baseUrl,
+  );
+}

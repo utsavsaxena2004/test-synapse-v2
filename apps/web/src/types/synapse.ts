@@ -138,8 +138,15 @@ export interface JobSummary {
   total_tokens: number;
   estimated_cost_usd: string | number;
   error_message: string | null;
+  is_public?: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface JobVisibilityResponse {
+  job_id: string;
+  is_public: boolean;
+  public_url: string | null;
 }
 
 export interface JobDetail extends JobSummary {

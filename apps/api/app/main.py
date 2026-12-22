@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.routes.jobs import public_router
 from app.api.routes.jobs import router as jobs_router
 from app.config import get_settings
 from app.db.session import close_db, get_engine, get_session_factory
@@ -55,9 +56,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="Synapse 2.0 API",
+        title="Synapse v2.1 API",
         description="Autonomous Multi-Agent Scientific Research & Discovery Engine",
-        version="2.0.0",
+        version="2.1.0",
         lifespan=lifespan,
     )
 
@@ -70,12 +71,13 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(jobs_router)
+    app.include_router(public_router)
 
     @app.get("/", tags=["meta"])
     async def root() -> dict[str, Any]:
         return {
             "service": "synapse-api",
-            "version": "2.0.0",
+            "version": "2.1.0",
             "docs": "/docs",
             "health": "/health",
         }

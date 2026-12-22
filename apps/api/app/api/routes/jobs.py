@@ -19,7 +19,9 @@ from app.api.schemas import (
     JobEventListResponse,
     JobListResponse,
     JobSummaryResponse,
+    JobVisibilityResponse,
     SourceResponse,
+    UpdateJobVisibilityRequest,
 )
 from app.config import get_settings
 from app.db.models import JobStatus, ResearchJob, Source
@@ -29,6 +31,7 @@ from app.services.event_bus import JobEventBus
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+public_router = APIRouter(prefix="/api/v1/public", tags=["public"])
 
 
 def get_event_bus(request: Request) -> JobEventBus:
@@ -67,6 +70,7 @@ def _to_job_summary(job: ResearchJob) -> JobSummaryResponse:
         total_tokens=job.total_tokens,
         estimated_cost_usd=job.estimated_cost_usd,
         error_message=job.error_message,
+        is_public=bool(job.is_public),
         created_at=job.created_at,
         updated_at=job.updated_at,
     )
@@ -365,3 +369,50 @@ async def stream_job_events(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.patch("/{job_id}/visibility", response_model=JobVisibilityResponse)
+async def update_job_visibility(
+    job_id: uuid.UUID,
+    payload: UpdateJobVisibilityRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> JobVisibilityResponse:
+    """Toggle whether a research job dossier is publicly shareable at /report/{job_id}."""
+    job = await db.get(ResearchJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+
+    job.is_public = payload.is_public
+    await db.commit()
+    await db.refresh(job)
+
+    return JobVisibilityResponse(
+        job_id=job.id,
+        is_public=bool(job.is_public),
+        public_url=f"/report/{job.id}" if job.is_public else None,
+    )
+
+
+@public_router.get("/reports/{job_id}", response_model=JobDetailResponse)
+async def get_public_report(
+    job_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> JobDetailResponse:
+    """Return a read-only dossier ONLY when explicitly public and completed."""
+    job = await db.get(ResearchJob, job_id)
+    if job is None or not job.is_public or job.status != JobStatus.COMPLETED:
+        # Return uniform 404 so private or incomplete job existence is never leaked
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found.")
+
+    sources = list(
+        (
+            await db.execute(
+                select(Source)
+                .where(Source.job_id == job_id)
+                .order_by(Source.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return _to_job_detail(job, sources)

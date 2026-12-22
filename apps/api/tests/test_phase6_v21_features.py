@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncGenerator
+from typing import Any
+
+import httpx
+import pytest
+import redis.asyncio as redis
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.api.routes.jobs import get_arq_pool, get_event_bus
+from app.config import Settings
+from app.db.models import JobStatus, ResearchJob, Source, SourceType
+from app.db.session import get_db
+from app.main import create_app
+from app.services.event_bus import JobEventBus, stream_key_for_job
+
+
+class _FakeArqPool:
+    def __init__(self) -> None:
+        self.enqueued: list[dict[str, Any]] = []
+
+    async def enqueue_job(self, function: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        entry = {"function": function, "args": args, "kwargs": kwargs}
+        self.enqueued.append(entry)
+        return entry
+
+
+@pytest.fixture
+async def v21_env() -> AsyncGenerator[dict[str, Any], None]:
+    settings = Settings(app_env="test")
+    engine = create_async_engine(settings.database_url, poolclass=NullPool, echo=False)
+    session_factory = async_sessionmaker(
+        bind=engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    redis_client = redis.from_url(settings.redis_url, decode_responses=True)
+    event_bus = JobEventBus(redis_client=redis_client, session_factory=session_factory)
+    arq_pool = _FakeArqPool()
+
+    app = create_app()
+
+    async def _override_get_db() -> AsyncGenerator[AsyncSession, None]:
+        async with session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    app.dependency_overrides[get_event_bus] = lambda: event_bus
+    app.dependency_overrides[get_arq_pool] = lambda: arq_pool
+
+    tracked_jobs: list[uuid.UUID] = []
+
+    def track(job_id: uuid.UUID | str) -> uuid.UUID:
+        parsed = uuid.UUID(str(job_id))
+        tracked_jobs.append(parsed)
+        return parsed
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        try:
+            yield {
+                "app": app,
+                "client": client,
+                "session_factory": session_factory,
+                "redis": redis_client,
+                "arq_pool": arq_pool,
+                "track": track,
+            }
+        finally:
+            for jid in tracked_jobs:
+                await redis_client.delete(stream_key_for_job(jid))
+                async with session_factory() as session:
+                    job = await session.get(ResearchJob, jid)
+                    if job is not None:
+                        await session.delete(job)
+                        await session.commit()
+            await redis_client.aclose()
+            await engine.dispose()
+
+
+async def test_public_report_visibility_toggle_and_privacy_guards(
+    v21_env: dict[str, Any],
+) -> None:
+    client: httpx.AsyncClient = v21_env["client"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+
+    completed_id = v21_env["track"](uuid.uuid4())
+    running_id = v21_env["track"](uuid.uuid4())
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ResearchJob(
+                    id=completed_id,
+                    topic="Public Share Test Dossier",
+                    status=JobStatus.COMPLETED,
+                    is_public=False,
+                    evidence_score=8.9,
+                    config_json={"max_loops": 1},
+                    final_report_json={
+                        "topic": "Public Share Test Dossier",
+                        "executive_summary": "Verified executive summary for sharing.",
+                        "findings": [],
+                        "hypotheses": [],
+                        "open_research_questions": [],
+                        "contradictions_or_gaps": [],
+                        "citation_verification": {
+                            "total_citations_checked": 0,
+                            "valid_citations": 0,
+                            "invalid_chunk_ids": [],
+                            "mismatched_external_ids": [],
+                            "uncited_findings_count": 0,
+                            "invalid_hypothesis_external_ids": [],
+                            "integrity_ratio": 1.0,
+                            "passed": True,
+                        },
+                        "critic_verdict": {
+                            "evidence_score": 8.9,
+                            "citation_accuracy_score": 9.5,
+                            "passed": True,
+                            "issues": [],
+                            "follow_up_queries": [],
+                            "rationale": "Strong synthesis.",
+                        },
+                        "loop_count": 1,
+                        "evidence_score": 8.9,
+                    },
+                ),
+                ResearchJob(
+                    id=running_id,
+                    topic="Incomplete Public Attempt",
+                    status=JobStatus.RUNNING,
+                    is_public=True,
+                    config_json={},
+                ),
+                Source(
+                    job_id=completed_id,
+                    external_id="arxiv:2601.55555",
+                    source_type=SourceType.ARXIV,
+                    title="Shareable Research Paper",
+                    authors=["Ada Lovelace"],
+                    published_year=2026,
+                    url="https://arxiv.org/abs/2601.55555",
+                    approved_by_user=True,
+                ),
+            ]
+        )
+        await session.commit()
+
+    # Private job must return 404 (no existence leak)
+    assert (await client.get(f"/api/v1/public/reports/{completed_id}")).status_code == 404
+    # Public but incomplete job must return 404
+    assert (await client.get(f"/api/v1/public/reports/{running_id}")).status_code == 404
+    # Missing job must return 404
+    assert (await client.get(f"/api/v1/public/reports/{uuid.uuid4()}")).status_code == 404
+
+    # Toggle visibility ON
+    patch_on = await client.patch(
+        f"/api/v1/jobs/{completed_id}/visibility",
+        json={"is_public": True},
+    )
+    assert patch_on.status_code == 200
+    assert patch_on.json() == {
+        "job_id": str(completed_id),
+        "is_public": True,
+        "public_url": f"/report/{completed_id}",
+    }
+
+    # Public endpoint now returns full dossier and sources
+    pub_resp = await client.get(f"/api/v1/public/reports/{completed_id}")
+    assert pub_resp.status_code == 200
+    pub_data = pub_resp.json()
+    assert pub_data["id"] == str(completed_id)
+    assert pub_data["is_public"] is True
+    assert pub_data["final_report"]["executive_summary"].startswith("Verified")
+    assert len(pub_data["sources"]) == 1
+
+    # Toggle visibility OFF -> returns 404 again
+    patch_off = await client.patch(
+        f"/api/v1/jobs/{completed_id}/visibility",
+        json={"is_public": False},
+    )
+    assert patch_off.status_code == 200
+    assert patch_off.json()["public_url"] is None
+    assert (await client.get(f"/api/v1/public/reports/{completed_id}")).status_code == 404

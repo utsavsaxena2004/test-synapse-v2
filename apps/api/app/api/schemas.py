@@ -64,6 +64,7 @@ class JobSummaryResponse(BaseModel):
     total_tokens: int
     estimated_cost_usd: Decimal
     error_message: str | None
+    is_public: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -71,6 +72,16 @@ class JobSummaryResponse(BaseModel):
 class JobDetailResponse(JobSummaryResponse):
     final_report: dict[str, Any] | None = None
     sources: list[SourceResponse] = Field(default_factory=list)
+
+
+class UpdateJobVisibilityRequest(BaseModel):
+    is_public: bool
+
+
+class JobVisibilityResponse(BaseModel):
+    job_id: uuid.UUID
+    is_public: bool
+    public_url: str | None = None
 
 
 class JobListResponse(BaseModel):

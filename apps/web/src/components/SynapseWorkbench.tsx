@@ -493,6 +493,16 @@ export function SynapseWorkbench() {
                   isSelectedSample ? undefined : () => void handleRetrySelectedJob()
                 }
                 onEditAndRerun={handleEditSelectedJob}
+                onVisibilityChange={(isPublic) => {
+                  setSelectedJob((prev) =>
+                    prev ? { ...prev, is_public: isPublic } : prev,
+                  );
+                  setJobs((prev) =>
+                    prev.map((j) =>
+                      j.id === selectedJob.id ? { ...j, is_public: isPublic } : j,
+                    ),
+                  );
+                }}
               />
             </>
           )}

@@ -3,15 +3,19 @@
 import {
   AlertTriangle,
   BookOpen,
+  Check,
   CheckCircle2,
   Download,
   ExternalLink,
   FileDown,
   FileText,
+  Globe,
   Info,
+  Link2,
   Pencil,
   Printer,
   RotateCcw,
+  Share2,
   Sparkles,
   XCircle,
 } from "lucide-react";
@@ -24,6 +28,7 @@ import {
   type SelectedCitation,
 } from "@/components/CitationDrawer";
 import { StatusBadge } from "@/components/StatusBadge";
+import { toggleJobVisibility } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import {
   downloadTextFile,
@@ -42,23 +47,31 @@ import type { CitationRef, JobDetail } from "@/types/synapse";
 interface ReportViewerProps {
   job: JobDetail;
   isSample?: boolean;
+  readOnlyPublic?: boolean;
   retrying?: boolean;
   onRetry?: () => void;
   onEditAndRerun?: () => void;
+  onVisibilityChange?: (isPublic: boolean) => void;
 }
 
 export function ReportViewer({
   job,
   isSample = false,
+  readOnlyPublic = false,
   retrying = false,
   onRetry,
   onEditAndRerun,
+  onVisibilityChange,
 }: ReportViewerProps) {
   const [selectedCitation, setSelectedCitation] = useState<SelectedCitation | null>(
     null,
   );
+  const [shareBusy, setShareBusy] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
   const report = job.final_report;
   const sourceIndex = buildSourceIndex(job.sources);
+  const isPublic = Boolean(job.is_public);
 
   function openCitation(citation: CitationRef) {
     setSelectedCitation({
@@ -96,6 +109,39 @@ export function ReportViewer({
     window.print();
   }
 
+  async function handleCopyShareLink(path?: string) {
+    const rel = path ?? `/report/${encodeURIComponent(job.id)}`;
+    const absoluteUrl =
+      typeof window !== "undefined" ? `${window.location.origin}${rel}` : rel;
+    try {
+      await navigator.clipboard.writeText(absoluteUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setShareError(`Copy this URL: ${absoluteUrl}`);
+    }
+  }
+
+  async function handleToggleShare() {
+    if (shareBusy || isSample || readOnlyPublic) return;
+    setShareBusy(true);
+    setShareError(null);
+    try {
+      const next = !isPublic;
+      const res = await toggleJobVisibility(job.id, next);
+      onVisibilityChange?.(res.is_public);
+      if (res.is_public && res.public_url) {
+        await handleCopyShareLink(res.public_url);
+      }
+    } catch (err) {
+      setShareError(
+        err instanceof Error ? err.message : "Could not update report visibility.",
+      );
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
   return (
     <section className="rounded-2xl border border-slate-800/80 bg-[#0f1520] p-5 sm:p-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -113,6 +159,46 @@ export function ReportViewer({
         <div className="flex flex-wrap items-center gap-2">
           {(report || job.sources.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+              {!readOnlyPublic && job.status === "completed" && !isSample && (
+                <button
+                  type="button"
+                  disabled={shareBusy}
+                  onClick={() => void handleToggleShare()}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50",
+                    isPublic
+                      ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20"
+                      : "border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-600 hover:bg-slate-800",
+                  )}
+                >
+                  {isPublic ? (
+                    <Globe className="h-3.5 w-3.5" />
+                  ) : (
+                    <Share2 className="h-3.5 w-3.5 text-cyan-400" />
+                  )}
+                  {shareBusy
+                    ? "Updating..."
+                    : isPublic
+                      ? "Public Link On"
+                      : "Share Report"}
+                </button>
+              )}
+              {!readOnlyPublic &&
+                job.status === "completed" &&
+                (isPublic || isSample) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyShareLink()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                  >
+                    {copiedLink ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    ) : (
+                      <Link2 className="h-3.5 w-3.5 text-cyan-400" />
+                    )}
+                    {copiedLink ? "Link Copied" : "Copy Link"}
+                  </button>
+                )}
               {report && (
                 <button
                   type="button"
@@ -148,6 +234,12 @@ export function ReportViewer({
           <StatusBadge status={job.status} />
         </div>
       </div>
+
+      {shareError && (
+        <div className="mb-4 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 print:hidden">
+          {shareError}
+        </div>
+      )}
 
       {/* Metrics Strip */}
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
