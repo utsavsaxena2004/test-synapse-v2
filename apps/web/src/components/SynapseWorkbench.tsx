@@ -1,12 +1,22 @@
 "use client";
 
-import { Cpu, Pencil, Plus, RotateCcw } from "lucide-react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Cpu,
+  Pencil,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { HitlApprovalPanel } from "@/components/HitlApprovalPanel";
 import { JobLauncher } from "@/components/JobLauncher";
 import { LiveEventTimeline } from "@/components/LiveEventTimeline";
 import { ReportViewer } from "@/components/ReportViewer";
+import { StatusBadge } from "@/components/StatusBadge";
 import { useJobStream } from "@/hooks/useJobStream";
 import {
   SynapseApiError,
@@ -16,7 +26,17 @@ import {
   listJobEvents,
   listJobs,
 } from "@/lib/api";
-import { buildRetryJobInput, pickInitialJobId } from "@/lib/formatters";
+import {
+  EXAMPLE_DOSSIERS,
+  SAMPLE_PROMPTS,
+  isSampleJobId,
+} from "@/lib/exampleReports";
+import {
+  buildRetryJobInput,
+  formatPercent,
+  formatScore,
+  pickInitialJobId,
+} from "@/lib/formatters";
 import type {
   CreateJobInput,
   JobDetail,
@@ -50,6 +70,8 @@ export function SynapseWorkbench() {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [approveError, setApproveError] = useState<string | null>(null);
 
+  const isSelectedSample = isSampleJobId(selectedJobId);
+
   const refreshJobs = useCallback(async () => {
     setLoadingJobs(true);
     try {
@@ -63,6 +85,7 @@ export function SynapseWorkbench() {
   }, []);
 
   const refreshJobDetail = useCallback(async (jobId: string) => {
+    if (isSampleJobId(jobId)) return;
     try {
       const detail = await getJob(jobId);
       setSelectedJob(detail);
@@ -74,6 +97,16 @@ export function SynapseWorkbench() {
   const selectJob = useCallback(async (jobId: string) => {
     setSelectedJobId(jobId);
     setApproveError(null);
+    if (isSampleJobId(jobId)) {
+      const match = EXAMPLE_DOSSIERS.find((d) => d.job.id === jobId);
+      if (match) {
+        setSelectedJob(match.job);
+        setSeedEvents([]);
+        setSeedLastEventId(null);
+      }
+      return;
+    }
+
     try {
       const [detail, evRes] = await Promise.all([
         getJob(jobId),
@@ -109,11 +142,16 @@ export function SynapseWorkbench() {
 
   const shouldStream =
     selectedJob !== null &&
+    !isSelectedSample &&
     (selectedJob.status === "queued" || selectedJob.status === "running");
 
   const handleStreamEvent = useCallback(
     (ev: StreamEvent) => {
-      if (REFRESH_TRIGGER_EVENTS.has(ev.event_type) && selectedJobId) {
+      if (
+        REFRESH_TRIGGER_EVENTS.has(ev.event_type) &&
+        selectedJobId &&
+        !isSampleJobId(selectedJobId)
+      ) {
         void refreshJobDetail(selectedJobId);
         void refreshJobs();
       }
@@ -123,7 +161,7 @@ export function SynapseWorkbench() {
 
   const { events, lastEventId, connectionState, error: streamError, reconnect } =
     useJobStream({
-      jobId: selectedJobId,
+      jobId: isSelectedSample ? null : selectedJobId,
       enabled: shouldStream,
       initialEvents: seedEvents,
       initialLastEventId: seedLastEventId,
@@ -159,6 +197,18 @@ export function SynapseWorkbench() {
     setSubmitError(null);
   }
 
+  function handleLoadPrompt(prompt: string) {
+    setDraftInput({
+      topic: prompt,
+      max_loops: 1,
+      max_papers_per_run: 4,
+      critic_pass_threshold: 7.5,
+      enable_hitl_review: true,
+      allow_pdf_ingestion: false,
+    });
+    setDraftVersion((v) => v + 1);
+  }
+
   async function handleRetrySelectedJob() {
     if (!selectedJob || submittingJob) return;
     await handleCreateJob(buildRetryJobInput(selectedJob));
@@ -171,7 +221,7 @@ export function SynapseWorkbench() {
   }
 
   async function handleApproveSources(approvedExternalIds: string[]) {
-    if (!selectedJobId) return;
+    if (!selectedJobId || isSampleJobId(selectedJobId)) return;
     setApproving(true);
     setApproveError(null);
     try {
@@ -193,41 +243,54 @@ export function SynapseWorkbench() {
   }
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Cpu size={18} />
-          </div>
-          <div>
-            <div className="brand-title">Synapse 2.0</div>
-            <div className="brand-sub">
-              LangGraph · MCP Tools · Hybrid pgvector RAG · Deterministic Citations
+    <div className="flex min-h-screen flex-col bg-[#090d14] text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#090d14]/85 backdrop-blur-md print:hidden">
+        <div className="mx-auto flex max-w-[1560px] items-center justify-between gap-4 px-4 py-3 sm:px-6">
+          <button
+            type="button"
+            onClick={handleNewMission}
+            className="flex items-center gap-3 text-left transition hover:opacity-90"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-cyan-500/35 bg-cyan-500/10 text-cyan-300">
+              <Cpu className="h-4.5 w-4.5" />
             </div>
-          </div>
-        </div>
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold tracking-tight text-slate-100 sm:text-base">
+                Synapse
+                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-medium text-cyan-300">
+                  v2.1
+                </span>
+              </div>
+              <p className="hidden text-xs text-slate-400 sm:block">
+                Auditable multi-agent scientific research workbench
+              </p>
+            </div>
+          </button>
 
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          {selectedJob && (
-            <>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={handleNewMission}
-              >
-                <Plus size={13} />
-                New Mission
-              </button>
-              <span className={`badge badge-${selectedJob.status}`}>
-                Active: {selectedJob.status.replace("_", " ")}
-              </span>
-            </>
-          )}
+          <div className="flex items-center gap-2.5">
+            {selectedJob && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleNewMission}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Mission
+                </button>
+                <StatusBadge
+                  status={selectedJob.status}
+                  prefix={isSelectedSample ? "Sample" : undefined}
+                  className="hidden sm:inline-flex"
+                />
+              </>
+            )}
+          </div>
         </div>
       </header>
 
-      <main className="workspace-grid">
-        <aside className="sidebar">
+      <main className="mx-auto grid w-full max-w-[1560px] flex-1 grid-cols-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[340px_1fr]">
+        <aside className="min-w-0 print:hidden">
           <JobLauncher
             jobs={jobs}
             selectedJobId={selectedJobId}
@@ -242,73 +305,177 @@ export function SynapseWorkbench() {
           />
         </aside>
 
-        <section className="main-column">
+        <section className="flex min-w-0 flex-col gap-5">
           {!selectedJob ? (
-            <div className="card">
-              <h2 className="card-title" style={{ marginBottom: 8 }}>
-                Ready for Autonomous Discovery
-              </h2>
-              <p className="muted" style={{ margin: 0, lineHeight: 1.6 }}>
-                Submit a scientific research question on the left, or select any saved run
-                from Recent Jobs to inspect or re-run it.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="card">
-                <div className="card-header" style={{ marginBottom: 8 }}>
-                  <h1 style={{ margin: 0, fontSize: 18, lineHeight: 1.35 }}>
-                    {selectedJob.topic}
-                  </h1>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+            <div className="space-y-6">
+              {/* Hero Card */}
+              <div className="rounded-2xl border border-slate-800/80 bg-[#0f1520] p-6 sm:p-8">
+                <h1 className="max-w-2xl text-2xl font-semibold tracking-tight text-slate-100 sm:text-3xl">
+                  Scientific literature synthesis with deterministic citation
+                  verification.
+                </h1>
+                <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-400">
+                  Steer which papers enter the index with Human-in-the-Loop review,
+                  inspect verbatim chunk quotes behind every claim, and let an
+                  adversarial Critic trigger follow-up searches when evidence falls
+                  short.
+                </p>
+
+                <div className="mt-5 flex flex-wrap gap-2">
+                  {SAMPLE_PROMPTS.map((prompt) => (
                     <button
+                      key={prompt}
                       type="button"
-                      className="btn btn-ghost"
-                      disabled={submittingJob}
-                      onClick={() => void handleRetrySelectedJob()}
+                      onClick={() => handleLoadPrompt(prompt)}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-700/80 bg-slate-900/80 px-3 py-1.5 text-xs text-slate-300 transition hover:border-cyan-500/45 hover:bg-cyan-500/10 hover:text-cyan-200"
                     >
-                      <RotateCcw size={12} />
-                      {submittingJob ? "Launching..." : "Re-run"}
+                      <Sparkles className="h-3 w-3 text-cyan-400" />
+                      Try: {prompt}
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      disabled={submittingJob}
-                      onClick={handleEditSelectedJob}
-                    >
-                      <Pencil size={12} />
-                      Edit &amp; Re-run
-                    </button>
-                  </div>
+                  ))}
                 </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    flexWrap: "wrap",
-                  }}
-                >
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    Max loops: {String(selectedJob.config.max_loops ?? 2)} · Max papers:{" "}
-                    {String(selectedJob.config.max_papers_per_run ?? 8)} · HITL:{" "}
-                    {selectedJob.config.enable_hitl_review ? "Enabled" : "Autonomous"}
+
+                <div className="mt-6 grid grid-cols-1 gap-3 border-t border-slate-800/80 pt-5 text-xs text-slate-400 sm:grid-cols-3">
+                  <div className="flex items-start gap-2.5">
+                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                    <div>
+                      <div className="font-medium text-slate-200">
+                        HITL Source Curation
+                      </div>
+                      Approve or exclude papers before RAG indexing.
+                    </div>
                   </div>
-                  <span className="event-id">{selectedJob.id}</span>
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                    <div>
+                      <div className="font-medium text-slate-200">
+                        Chunk-ID Gate
+                      </div>
+                      Every citation audited against PostgreSQL records.
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2.5">
+                    <RotateCcw className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
+                    <div>
+                      <div className="font-medium text-slate-200">
+                        Cyclic Refinement
+                      </div>
+                      Critic loops search again when scores miss threshold.
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <LiveEventTimeline
-                jobStatus={selectedJob.status}
-                events={events}
-                lastEventId={lastEventId}
-                connectionState={connectionState}
-                streamError={streamError}
-                onReconnect={reconnect}
-              />
+              {/* Pre-Loaded Sample Dossiers */}
+              <div>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Explore Verified Sample Dossiers
+                  </h2>
+                  <span className="text-xs text-slate-500">
+                    Click any card to inspect citations &amp; quotes
+                  </span>
+                </div>
 
-              {selectedJob.status === "awaiting_review" && (
+                <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+                  {EXAMPLE_DOSSIERS.map((dossier) => {
+                    const ver = dossier.job.final_report?.citation_verification;
+                    return (
+                      <button
+                        key={dossier.job.id}
+                        type="button"
+                        onClick={() => void selectJob(dossier.job.id)}
+                        className="group flex flex-col justify-between rounded-2xl border border-slate-800/80 bg-[#0f1520] p-5 text-left transition hover:border-cyan-500/45 hover:bg-[#131b29]"
+                      >
+                        <div>
+                          <div className="mb-3 flex items-center justify-between gap-2">
+                            <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-300">
+                              {dossier.badge}
+                            </span>
+                            <span className="font-mono text-xs font-semibold text-cyan-300">
+                              {formatScore(dossier.job.evidence_score)}
+                            </span>
+                          </div>
+                          <h3 className="text-sm font-semibold leading-snug text-slate-100 transition group-hover:text-cyan-200">
+                            {dossier.job.topic}
+                          </h3>
+                          <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                            {dossier.tagline}
+                          </p>
+                        </div>
+
+                        <div className="mt-5 flex items-center justify-between border-t border-slate-800/70 pt-3 text-[11px] text-slate-400">
+                          <span className="font-mono text-emerald-400">
+                            {ver ? `${ver.valid_citations}/${ver.total_citations_checked}` : "—"} verified ·{" "}
+                            {formatPercent(ver?.integrity_ratio)}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-medium text-cyan-400">
+                            Inspect <ArrowRight className="h-3 w-3 transition group-hover:translate-x-0.5" />
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="rounded-2xl border border-slate-800/80 bg-[#0f1520] p-5">
+                <div className="mb-2 flex flex-wrap items-start justify-between gap-3">
+                  <h1 className="flex-1 text-lg font-semibold leading-snug text-slate-100 sm:text-xl">
+                    {selectedJob.topic}
+                  </h1>
+                  <div className="flex shrink-0 items-center gap-2 print:hidden">
+                    {!isSelectedSample && (
+                      <button
+                        type="button"
+                        disabled={submittingJob}
+                        onClick={() => void handleRetrySelectedJob()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {submittingJob ? "Launching..." : "Re-run"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submittingJob}
+                      onClick={handleEditSelectedJob}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {isSelectedSample ? "Run Live Copy" : "Edit & Re-run"}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <div>
+                    Max loops: {String(selectedJob.config.max_loops ?? 2)} · Max
+                    papers: {String(selectedJob.config.max_papers_per_run ?? 8)} ·
+                    Mode:{" "}
+                    {selectedJob.config.enable_hitl_review
+                      ? "HITL Review"
+                      : "Autonomous"}
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-500">
+                    {selectedJob.id}
+                  </span>
+                </div>
+              </div>
+
+              {!isSelectedSample && (
+                <LiveEventTimeline
+                  jobStatus={selectedJob.status}
+                  events={events}
+                  lastEventId={lastEventId}
+                  connectionState={connectionState}
+                  streamError={streamError}
+                  onReconnect={reconnect}
+                />
+              )}
+
+              {!isSelectedSample && selectedJob.status === "awaiting_review" && (
                 <HitlApprovalPanel
                   jobId={selectedJob.id}
                   sources={selectedJob.sources}
@@ -320,8 +487,11 @@ export function SynapseWorkbench() {
 
               <ReportViewer
                 job={selectedJob}
+                isSample={isSelectedSample}
                 retrying={submittingJob}
-                onRetry={() => void handleRetrySelectedJob()}
+                onRetry={
+                  isSelectedSample ? undefined : () => void handleRetrySelectedJob()
+                }
                 onEditAndRerun={handleEditSelectedJob}
               />
             </>

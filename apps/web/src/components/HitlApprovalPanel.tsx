@@ -1,8 +1,14 @@
 "use client";
 
-import { CheckCircle2, ExternalLink, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  Search,
+  ShieldCheck,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 
+import { cn } from "@/lib/cn";
 import type { SourceItem } from "@/types/synapse";
 
 interface HitlApprovalPanelProps {
@@ -23,12 +29,34 @@ export function HitlApprovalPanel({
   const [selected, setSelected] = useState<Set<string>>(
     () => new Set(sources.filter((s) => s.approved_by_user).map((s) => s.external_id)),
   );
+  const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState<string>("all");
 
   useEffect(() => {
     setSelected(
       new Set(sources.filter((s) => s.approved_by_user).map((s) => s.external_id)),
     );
+    setQuery("");
+    setTypeFilter("all");
   }, [jobId, sources]);
+
+  const sourceTypes = useMemo(() => {
+    return Array.from(new Set(sources.map((s) => s.source_type)));
+  }, [sources]);
+
+  const filteredSources = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sources.filter((src) => {
+      if (typeFilter !== "all" && src.source_type !== typeFilter) return false;
+      if (!q) return true;
+      return (
+        src.title.toLowerCase().includes(q) ||
+        src.external_id.toLowerCase().includes(q) ||
+        src.authors.some((a) => a.toLowerCase().includes(q)) ||
+        (src.abstract ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [sources, query, typeFilter]);
 
   function toggleSource(externalId: string) {
     setSelected((prev) => {
@@ -56,115 +84,175 @@ export function HitlApprovalPanel({
   }
 
   return (
-    <section className="card card-highlight-amber">
-      <div className="card-header">
-        <h2 className="card-title">
-          <ShieldCheck size={16} color="#f59e0b" />
-          Human-in-the-Loop Source Checkpoint ({selected.size} / {sources.length} selected)
-        </h2>
+    <section className="rounded-2xl border border-amber-500/40 bg-[#0f1520] p-5 shadow-lg shadow-amber-500/5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 text-amber-400" />
+          <div>
+            <h2 className="text-sm font-semibold text-slate-100">
+              Source Curation Checkpoint
+            </h2>
+            <p className="text-xs text-slate-400">
+              {selected.size} of {sources.length} candidate papers selected for indexing
+            </p>
+          </div>
+        </div>
 
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn btn-ghost" onClick={selectAll}>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={selectAll}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-slate-800"
+          >
             Select All
           </button>
-          <button type="button" className="btn btn-ghost" onClick={clearAll}>
+          <button
+            type="button"
+            onClick={clearAll}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-300 transition hover:bg-slate-800"
+          >
             Clear
           </button>
         </div>
       </div>
 
-      <p className="muted" style={{ marginTop: 0, marginBottom: 14 }}>
-        The LangGraph workflow paused before PDF ingestion &amp; Hybrid RAG indexing. Keep
-        high-signal papers and exclude noisy sources before resuming synthesis.
-      </p>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 14 }}>
-        {sources.map((src) => {
-          const isChecked = selected.has(src.external_id);
-          return (
-            <label
-              key={src.id}
-              className={`source-card ${isChecked ? "source-card-selected" : ""}`}
-              style={{ cursor: "pointer" }}
+      {/* Filter Toolbar */}
+      <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="relative flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter papers by title, author, keyword, or ID..."
+            className="w-full rounded-xl border border-slate-800 bg-slate-950/80 py-2 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-500/50 focus:outline-none"
+          />
+        </div>
+        {sourceTypes.length > 1 && (
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => setTypeFilter("all")}
+              className={cn(
+                "rounded-full border px-2.5 py-1 text-[11px] font-medium transition",
+                typeFilter === "all"
+                  ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                  : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200",
+              )}
             >
-              <input
-                type="checkbox"
-                checked={isChecked}
-                onChange={() => toggleSource(src.external_id)}
-                style={{ marginTop: 3 }}
-              />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    flexWrap: "wrap",
-                    marginBottom: 4,
-                  }}
-                >
-                  <span className="badge badge-running">{src.source_type}</span>
-                  <span className="event-id">{src.external_id}</span>
-                  {src.published_year && (
-                    <span className="event-id">({src.published_year})</span>
-                  )}
-                  {typeof src.citation_count === "number" && (
-                    <span className="event-id">{src.citation_count} citations</span>
-                  )}
-                  <a
-                    href={src.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4 }}
-                  >
-                    Open <ExternalLink size={11} />
-                  </a>
-                </div>
+              All ({sources.length})
+            </button>
+            {sourceTypes.map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setTypeFilter(st)}
+                className={cn(
+                  "rounded-full border px-2.5 py-1 text-[11px] font-medium uppercase tracking-wide transition",
+                  typeFilter === st
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                    : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200",
+                )}
+              >
+                {st.replace("_", " ")}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>
-                  {src.title}
-                </div>
-
-                {src.authors.length > 0 && (
-                  <div className="event-id" style={{ marginBottom: 6 }}>
-                    {src.authors.slice(0, 4).join(", ")}
-                    {src.authors.length > 4 ? " et al." : ""}
+      <div className="mb-4 max-h-[440px] space-y-2.5 overflow-y-auto pr-1">
+        {filteredSources.length === 0 ? (
+          <p className="rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-6 text-center text-xs text-slate-400">
+            No candidate papers match your filter.
+          </p>
+        ) : (
+          filteredSources.map((src) => {
+            const isChecked = selected.has(src.external_id);
+            return (
+              <label
+                key={src.id}
+                className={cn(
+                  "flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 transition",
+                  isChecked
+                    ? "border-cyan-500/45 bg-cyan-500/[0.06]"
+                    : "border-slate-800 bg-slate-950/60 hover:border-slate-700",
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={() => toggleSource(src.external_id)}
+                  className="mt-1 h-4 w-4 shrink-0 accent-cyan-400"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                    <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+                      {src.source_type.replace("_", " ")}
+                    </span>
+                    {src.published_year && (
+                      <span className="rounded-full border border-slate-800 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                        {src.published_year}
+                      </span>
+                    )}
+                    {typeof src.citation_count === "number" && (
+                      <span className="rounded-full border border-slate-800 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                        {src.citation_count} citations
+                      </span>
+                    )}
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {src.external_id}
+                    </span>
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:underline"
+                    >
+                      Open <ExternalLink className="h-3 w-3" />
+                    </a>
                   </div>
-                )}
 
-                {src.abstract && (
-                  <p
-                    className="muted"
-                    style={{ margin: 0, fontSize: 12, lineHeight: 1.45 }}
-                  >
-                    {src.abstract.length > 320
-                      ? `${src.abstract.slice(0, 320)}...`
-                      : src.abstract}
-                  </p>
-                )}
-              </div>
-            </label>
-          );
-        })}
+                  <div className="mb-1 text-sm font-semibold leading-snug text-slate-100">
+                    {src.title}
+                  </div>
+
+                  {src.authors.length > 0 && (
+                    <div className="mb-1.5 text-[11px] text-slate-400">
+                      {src.authors.slice(0, 4).join(", ")}
+                      {src.authors.length > 4 ? " et al." : ""}
+                    </div>
+                  )}
+
+                  {src.abstract && (
+                    <p className="line-clamp-3 text-xs leading-relaxed text-slate-400">
+                      {src.abstract}
+                    </p>
+                  )}
+                </div>
+              </label>
+            );
+          })
+        )}
       </div>
 
       {error && (
-        <div className="error-banner" style={{ marginBottom: 12 }}>
+        <div className="mb-3 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
           {error}
         </div>
       )}
 
       <button
         type="button"
-        className="btn btn-amber"
         disabled={selected.size === 0 || submitting}
         onClick={() => void handleApprove()}
+        className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        <CheckCircle2 size={15} />
+        <CheckCircle2 className="h-4 w-4" />
         {submitting
-          ? "Resuming Workflow..."
-          : `Approve ${selected.size} Source(s) & Resume Research`}
+          ? "Resuming Synthesis..."
+          : `Approve Selected (${selected.size}) & Synthesize`}
       </button>
     </section>
   );

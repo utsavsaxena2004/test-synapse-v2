@@ -60,86 +60,112 @@ export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
       setCopiedChunkId(true);
       setTimeout(() => setCopiedChunkId(false), 1800);
     } catch {
-      // Clipboard API may be unavailable in restricted contexts
+      // Clipboard API may be unavailable in restricted browser contexts
     }
   }
 
   return (
     <div
-      className="drawer-backdrop"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/75 backdrop-blur-sm print:hidden"
       role="dialog"
       aria-modal="true"
       aria-label="Citation provenance details"
       onClick={onClose}
     >
-      <aside className="drawer-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="drawer-header">
-          <div>
-            <div className="drawer-eyebrow">Verified Citation Provenance</div>
-            <h3 className="drawer-title">{title}</h3>
+      <aside
+        className="flex h-full w-full max-w-md flex-col border-l border-slate-800 bg-[#0f1520] shadow-2xl shadow-black/60"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-slate-800/80 p-5">
+          <div className="min-w-0">
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-widest text-cyan-400">
+              Verified Provenance
+            </div>
+            <h3 className="text-base font-semibold leading-snug text-slate-100">
+              {title}
+            </h3>
           </div>
           <button
             type="button"
-            className="btn btn-ghost"
+            className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 transition hover:border-slate-700 hover:text-slate-100"
             aria-label="Close citation drawer"
             onClick={onClose}
           >
-            <X size={16} />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="drawer-body">
-          <div className="drawer-meta-row">
+        <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-5">
+          <div className="flex flex-wrap items-center gap-2">
             {source?.source_type && (
-              <span className="badge badge-running">{source.source_type}</span>
+              <span className="rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-cyan-300">
+                {source.source_type.replace("_", " ")}
+              </span>
             )}
-            <span className="event-id">{externalId}</span>
+            <span className="rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-300">
+              {externalId}
+            </span>
             {source?.published_year && (
-              <span className="badge badge-queued">{source.published_year}</span>
+              <span className="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-[11px] text-slate-300">
+                {source.published_year}
+              </span>
             )}
             {typeof source?.citation_count === "number" && (
-              <span className="badge badge-queued">
+              <span className="rounded-full border border-slate-800 bg-slate-900 px-2.5 py-0.5 text-[11px] text-slate-300">
                 {source.citation_count} citations
               </span>
             )}
           </div>
 
           {(sectionTitle || pageNumber !== null) && (
-            <div className="drawer-section">
-              <div className="drawer-label">Location in Paper</div>
-              <div className="drawer-location">
-                <BookOpen size={14} />
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Location in Paper
+              </div>
+              <div className="flex items-center gap-2 text-sm text-slate-200">
+                <BookOpen className="h-4 w-4 shrink-0 text-slate-400" />
                 <span>{sectionTitle || "Body"}</span>
                 {pageNumber !== null && (
-                  <span className="event-id">· Page {pageNumber}</span>
+                  <span className="font-mono text-xs text-slate-400">
+                    · p. {pageNumber}
+                  </span>
                 )}
               </div>
             </div>
           )}
 
           {supportingQuote && (
-            <div className="drawer-section">
-              <div className="drawer-label">
-                <Quote size={12} /> Verbatim Supporting Quote
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <Quote className="h-3.5 w-3.5 text-cyan-400" />
+                Verbatim Supporting Quote
               </div>
-              <blockquote className="drawer-quote">&ldquo;{supportingQuote}&rdquo;</blockquote>
+              <blockquote className="rounded-r-lg border-l-2 border-cyan-400 bg-slate-900/90 px-4 py-3 text-sm leading-relaxed text-slate-200">
+                &ldquo;{supportingQuote}&rdquo;
+              </blockquote>
             </div>
           )}
 
           {chunkId && (
-            <div className="drawer-section">
-              <div className="drawer-label">PostgreSQL Chunk ID</div>
-              <div className="drawer-chunk-box">
-                <code className="event-id" style={{ wordBreak: "break-all" }}>
+            <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                PostgreSQL Chunk ID
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2">
+                <code className="break-all font-mono text-[11px] text-slate-300">
                   {chunkId}
                 </code>
                 <button
                   type="button"
-                  className="btn btn-ghost"
                   onClick={() => void handleCopyChunkId()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
                   title="Copy chunk ID"
                 >
-                  {copiedChunkId ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedChunkId ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
                   {copiedChunkId ? "Copied" : "Copy"}
                 </button>
               </div>
@@ -147,33 +173,36 @@ export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
           )}
 
           {source?.authors && source.authors.length > 0 && (
-            <div className="drawer-section">
-              <div className="drawer-label">Authors</div>
-              <div className="muted" style={{ fontSize: 13, lineHeight: 1.5 }}>
-                {source.authors.join(", ")}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Authors
               </div>
+              <p className="text-sm leading-relaxed text-slate-300">
+                {source.authors.join(", ")}
+              </p>
             </div>
           )}
 
           {!supportingQuote && source?.abstract && (
-            <div className="drawer-section">
-              <div className="drawer-label">Abstract Preview</div>
-              <p className="muted" style={{ margin: 0, fontSize: 13, lineHeight: 1.6 }}>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Abstract Preview
+              </div>
+              <p className="text-sm leading-relaxed text-slate-300">
                 {source.abstract}
               </p>
             </div>
           )}
 
-          {source && (
-            <div className="drawer-actions">
+          {source ? (
+            <div className="flex flex-wrap gap-2.5 pt-2">
               <a
                 href={source.url}
                 target="_blank"
                 rel="noreferrer"
-                className="btn btn-primary"
-                style={{ marginTop: 0, width: "auto", textDecoration: "none" }}
+                className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
               >
-                <ExternalLink size={14} />
+                <ExternalLink className="h-4 w-4" />
                 Open Paper
               </a>
               {source.pdf_url && (
@@ -181,18 +210,15 @@ export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
                   href={source.pdf_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="btn btn-ghost"
-                  style={{ textDecoration: "none" }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
                 >
-                  <FileText size={14} />
+                  <FileText className="h-4 w-4" />
                   Open PDF
                 </a>
               )}
             </div>
-          )}
-
-          {!source && (
-            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+          ) : (
+            <p className="text-xs leading-relaxed text-slate-400">
               Source metadata was not attached to this job record, though the deterministic
               citation verifier tracks this reference ID.
             </p>
