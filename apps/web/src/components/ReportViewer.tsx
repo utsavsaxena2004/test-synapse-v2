@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
+  Info,
   Pencil,
   RotateCcw,
   Sparkles,
@@ -14,12 +15,16 @@ import {
 import { useState } from "react";
 
 import {
+  CitationDrawer,
+  type SelectedCitation,
+} from "@/components/CitationDrawer";
+import {
   buildSourceIndex,
   formatPercent,
   formatScore,
   formatUsd,
 } from "@/lib/formatters";
-import type { JobDetail } from "@/types/synapse";
+import type { CitationRef, JobDetail } from "@/types/synapse";
 
 interface ReportViewerProps {
   job: JobDetail;
@@ -34,18 +39,31 @@ export function ReportViewer({
   onRetry,
   onEditAndRerun,
 }: ReportViewerProps) {
-  const [highlightedExternalId, setHighlightedExternalId] = useState<string | null>(
+  const [selectedCitation, setSelectedCitation] = useState<SelectedCitation | null>(
     null,
   );
   const report = job.final_report;
   const sourceIndex = buildSourceIndex(job.sources);
 
-  function focusSource(externalId: string | null | undefined) {
-    if (!externalId) return;
-    setHighlightedExternalId(externalId);
-    const el = document.getElementById(`source-${externalId}`);
-    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  function openCitation(citation: CitationRef) {
+    setSelectedCitation({
+      citation,
+      source: sourceIndex.get(citation.external_id) ?? null,
+      externalId: citation.external_id,
+    });
   }
+
+  function openExternalSource(externalId: string) {
+    setSelectedCitation({
+      citation: null,
+      source: sourceIndex.get(externalId) ?? null,
+      externalId,
+    });
+  }
+
+  const verification = report?.citation_verification;
+  const validCitations = verification?.valid_citations ?? 0;
+  const totalCitationsChecked = verification?.total_citations_checked ?? 0;
 
   return (
     <section className="card">
@@ -72,13 +90,16 @@ export function ReportViewer({
           <div
             className="metric-value"
             style={{
-              color: report?.citation_verification?.passed ? "#10b981" : "#f59e0b",
+              color: verification?.passed ? "#10b981" : "#f59e0b",
             }}
           >
-            {report
-              ? formatPercent(report.citation_verification?.integrity_ratio)
-              : "—"}
+            {report ? formatPercent(verification?.integrity_ratio) : "—"}
           </div>
+          {report && (
+            <div className="event-id" style={{ marginTop: 2 }}>
+              {validCitations}/{totalCitationsChecked} verified
+            </div>
+          )}
         </div>
 
         <div className="metric-box">
@@ -152,27 +173,74 @@ export function ReportViewer({
             </h3>
             {(report.findings ?? []).map((finding, idx) => (
               <div key={idx} className="finding-card">
-                <div style={{ fontSize: 13.5, lineHeight: 1.55, marginBottom: 8 }}>
-                  {finding.claim}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    justifyContent: "space-between",
+                    gap: 12,
+                    marginBottom: 8,
+                  }}
+                >
+                  <div style={{ fontSize: 13.5, lineHeight: 1.55, flex: 1 }}>
+                    {finding.claim}
+                  </div>
+                  {typeof finding.confidence === "number" && (
+                    <span
+                      className={`badge ${
+                        finding.confidence >= 0.8
+                          ? "badge-completed"
+                          : finding.confidence >= 0.6
+                            ? "badge-running"
+                            : "badge-awaiting_review"
+                      }`}
+                      title="Model-estimated grounding confidence"
+                    >
+                      {formatPercent(finding.confidence)} conf
+                    </span>
+                  )}
                 </div>
+
+                {finding.limitations && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "flex-start",
+                      gap: 6,
+                      fontSize: 12,
+                      color: "#fbbf24",
+                      background: "rgba(245, 158, 11, 0.08)",
+                      border: "1px solid rgba(245, 158, 11, 0.22)",
+                      borderRadius: 8,
+                      padding: "7px 10px",
+                      marginBottom: 10,
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <Info size={13} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span>
+                      <strong>Limitation:</strong> {finding.limitations}
+                    </span>
+                  </div>
+                )}
+
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {(finding.citations ?? []).map((cit, cIdx) => {
-                    const matchedSource = cit.external_id
-                      ? sourceIndex.get(cit.external_id)
-                      : undefined;
+                    const matchedSource = sourceIndex.get(cit.external_id);
                     return (
                       <button
                         key={`${cit.chunk_id}-${cIdx}`}
                         type="button"
                         className="citation-chip"
-                        onClick={() => focusSource(cit.external_id)}
+                        onClick={() => openCitation(cit)}
                         title={
                           matchedSource
-                            ? `${matchedSource.title} (chunk ${cit.chunk_id})`
-                            : `chunk ${cit.chunk_id}`
+                            ? `${matchedSource.title} — Click to inspect quote & provenance`
+                            : `${cit.source_title} — Click to inspect quote & provenance`
                         }
                       >
-                        [{cit.external_id ?? cit.chunk_id.slice(0, 8)}]
+                        [{cit.external_id || cit.chunk_id.slice(0, 8)}]
+                        {cit.page_number ? ` p.${cit.page_number}` : ""}
                       </button>
                     );
                   })}
@@ -189,8 +257,22 @@ export function ReportViewer({
               </h3>
               {report.hypotheses.map((hyp, idx) => (
                 <div key={idx} className="finding-card">
-                  <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6 }}>
-                    {hyp.title}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                      marginBottom: 6,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>{hyp.title}</div>
+                    {typeof hyp.novelty_score === "number" && (
+                      <span className="badge badge-running">
+                        Novelty {hyp.novelty_score.toFixed(1)}/10
+                      </span>
+                    )}
                   </div>
                   <p style={{ margin: "0 0 6px", fontSize: 13, lineHeight: 1.5 }}>
                     {hyp.statement}
@@ -212,7 +294,7 @@ export function ReportViewer({
                           key={extId}
                           type="button"
                           className="citation-chip"
-                          onClick={() => focusSource(extId)}
+                          onClick={() => openExternalSource(extId)}
                         >
                           {extId}
                         </button>
@@ -271,13 +353,36 @@ export function ReportViewer({
                     </span>
                   )}
                   <span className="event-id">
-                    Verified citations: {report.citation_verification?.verified_citations ?? 0}/
-                    {report.citation_verification?.total_citations ?? 0}
+                    Verified citations: {validCitations}/{totalCitationsChecked}
                   </span>
+                  {typeof report.critic_verdict.citation_accuracy_score === "number" && (
+                    <span className="event-id">
+                      Citation accuracy:{" "}
+                      {report.critic_verdict.citation_accuracy_score.toFixed(1)}/10
+                    </span>
+                  )}
                 </div>
                 <p className="muted" style={{ margin: 0, fontSize: 13, lineHeight: 1.5 }}>
                   {report.critic_verdict.rationale}
                 </p>
+                {(report.critic_verdict.issues ?? []).length > 0 && (
+                  <ul
+                    style={{
+                      margin: "10px 0 0",
+                      paddingLeft: 18,
+                      fontSize: 12,
+                      color: "#cbd5e1",
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    {(report.critic_verdict.issues ?? []).map((issue, idx) => (
+                      <li key={idx}>
+                        <strong>[{issue.severity.toUpperCase()}]</strong>{" "}
+                        {issue.category.replace("_", " ")}: {issue.description}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
             </div>
           )}
@@ -298,7 +403,8 @@ export function ReportViewer({
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {job.sources.map((src) => {
-              const isHighlighted = highlightedExternalId === src.external_id;
+              const isHighlighted =
+                selectedCitation?.externalId === src.external_id;
               return (
                 <div
                   key={src.id}
@@ -342,6 +448,13 @@ export function ReportViewer({
                           PDF <ExternalLink size={11} />
                         </a>
                       )}
+                      <button
+                        type="button"
+                        className="citation-chip"
+                        onClick={() => openExternalSource(src.external_id)}
+                      >
+                        Details
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -350,6 +463,11 @@ export function ReportViewer({
           </div>
         </div>
       )}
+
+      <CitationDrawer
+        selected={selectedCitation}
+        onClose={() => setSelectedCitation(null)}
+      />
     </section>
   );
 }

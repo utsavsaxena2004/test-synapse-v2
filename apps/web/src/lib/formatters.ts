@@ -42,7 +42,7 @@ export function buildRetryJobInput(job: JobSummary): CreateJobInput {
     allow_pdf_ingestion:
       typeof cfg.allow_pdf_ingestion === "boolean"
         ? cfg.allow_pdf_ingestion
-        : true,
+        : false,
   };
 }
 

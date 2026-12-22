@@ -59,14 +59,18 @@ export interface SourceItem {
 
 export interface CitationRef {
   chunk_id: string;
-  external_id?: string | null;
-  quote_or_claim?: string | null;
+  external_id: string;
+  source_title: string;
+  section_title: string;
+  page_number: number | null;
+  supporting_quote: string;
 }
 
 export interface EvidenceFinding {
   claim: string;
-  confidence?: string;
-  citations?: CitationRef[];
+  citations: CitationRef[];
+  confidence: number;
+  limitations?: string | null;
 }
 
 export interface Hypothesis {
@@ -75,19 +79,37 @@ export interface Hypothesis {
   rationale?: string;
   testable_prediction?: string;
   supporting_external_ids?: string[];
+  novelty_score?: number;
 }
 
 export interface CitationVerificationReport {
-  passed: boolean;
+  total_citations_checked: number;
+  valid_citations: number;
+  invalid_chunk_ids: string[];
+  mismatched_external_ids: string[];
+  uncited_findings_count: number;
+  invalid_hypothesis_external_ids: string[];
   integrity_ratio: number;
-  total_citations: number;
-  verified_citations: number;
-  unverified_chunk_ids?: string[];
+  passed: boolean;
+}
+
+export interface CritiqueIssue {
+  severity: "low" | "medium" | "high";
+  category:
+    | "unsupported_claim"
+    | "missing_citation"
+    | "bias"
+    | "coverage_gap"
+    | "contradiction";
+  description: string;
+  suggested_query?: string | null;
 }
 
 export interface CriticVerdict {
   passed: boolean;
   evidence_score: number;
+  citation_accuracy_score?: number;
+  issues?: CritiqueIssue[];
   rationale: string;
   follow_up_queries?: string[];
 }
