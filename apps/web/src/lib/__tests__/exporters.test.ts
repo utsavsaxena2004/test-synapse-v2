@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import type { JobDetail, SourceItem } from "../../types/synapse";
+import {
+  escapeBibTeX,
+  generateBibTeX,
+  generateMarkdownReport,
+  makeCitationKey,
+  slugifyFilename,
+} from "../exporters";
+
+function makeSource(overrides: Partial<SourceItem> = {}): SourceItem {
+  return {
+    id: "s1",
+    external_id: "arxiv:2601.12345",
+    source_type: "arxiv",
+    title: "Hybrid RAG_Bench & 100% Accuracy #1",
+    authors: ["Ada Lovelace", "Grace Hopper"],
+    published_year: 2026,
+    citation_count: 42,
+    url: "https://arxiv.org/abs/2601.12345",
+    pdf_url: "https://arxiv.org/pdf/2601.12345.pdf",
+    abstract: "Test abstract.",
+    parsed_full_text: true,
+    approved_by_user: true,
+    created_at: "2026-11-29T12:00:00Z",
+    ...overrides,
+  };
+}
+
+describe("Phase 3 - BibTeX & Markdown Exporters", () => {
+  it("escapes special LaTeX characters cleanly", () => {
+    assert.equal(
+      escapeBibTeX("R&D 100% _fast_ #1 $cost"),
+      "R\\&D 100\\% \\_fast\\_ \\#1 \\$cost",
+    );
+  });
+
+  it("generates deterministic citation keys and handles collisions", () => {
+    const used = new Set<string>();
+    const s1 = makeSource({ title: "Hybrid Retrieval Systems" });
+    const s2 = makeSource({ id: "s2", title: "Hybrid Retrieval Benchmark" });
+    assert.equal(makeCitationKey(s1, used), "lovelace2026hybrid");
+    assert.equal(makeCitationKey(s2, used), "lovelace2026hybrida");
+  });
+
+  it("formats valid BibTeX entries for arXiv and web sources", () => {
+    const bib = generateBibTeX([
+      makeSource(),
+      makeSource({
+        id: "s2",
+        external_id: "web:https://example.com/post",
+        source_type: "web",
+        title: "Production pgvector Notes",
+        authors: [],
+        published_year: null,
+        url: "https://example.com/post",
+      }),
+    ]);
+
+    assert.match(bib, /@article\{lovelace2026hybrid,/);
+    assert.match(bib, /RAG\\_Bench \\& 100\\% Accuracy \\#1/);
+    assert.match(bib, /author = \{Ada Lovelace and Grace Hopper\}/);
+    assert.match(bib, /eprint = \{2601\.12345\}/);
+    assert.match(bib, /archivePrefix = \{arXiv\}/);
+    assert.match(bib, /@misc\{anonndproduction,/);
+  });
+
+  it("generates a complete Markdown dossier including quotes and verification ratio", () => {
+    const job: JobDetail = {
+      id: "job-exp-1",
+      topic: "Hybrid Retrieval Study",
+      status: "completed",
+      config: {},
+      loop_count: 1,
+      evidence_score: 9.0,
+      total_tokens: 12000,
+      estimated_cost_usd: "0.006",
+      error_message: null,
+      created_at: "2026-11-29T12:00:00Z",
+      updated_at: "2026-11-29T12:02:00Z",
+      sources: [makeSource()],
+      final_report: {
+        topic: "Hybrid Retrieval Study",
+        executive_summary: "RRF consistently improves scientific recall.",
+        findings: [
+          {
+            claim: "Combining HNSW with lexical ranking improves Recall@10.",
+            confidence: 0.92,
+            limitations: "Small benchmark size.",
+            citations: [
+              {
+                chunk_id: "chunk-uuid-1",
+                external_id: "arxiv:2601.12345",
+                source_title: "Hybrid RAG_Bench & 100% Accuracy #1",
+                section_title: "Results",
+                page_number: 4,
+                supporting_quote: "Mean Recall@10 improved by 9.4%.",
+              },
+            ],
+          },
+        ],
+        hypotheses: [
+          {
+            title: "Adaptive RRF",
+            statement: "Entropy-weighted RRF beats static k=60.",
+            rationale: "Rare tokens need stronger lexical weight.",
+            testable_prediction: "MRR@10 improves by >3%.",
+            supporting_external_ids: ["arxiv:2601.12345"],
+            novelty_score: 8.5,
+          },
+        ],
+        open_research_questions: ["Does reranking beat RRF past 1M chunks?"],
+        contradictions_or_gaps: ["Limited multi-hop benchmarks."],
+        citation_verification: {
+          total_citations_checked: 1,
+          valid_citations: 1,
+          invalid_chunk_ids: [],
+          mismatched_external_ids: [],
+          uncited_findings_count: 0,
+          invalid_hypothesis_external_ids: [],
+          integrity_ratio: 1.0,
+          passed: true,
+        },
+        critic_verdict: {
+          passed: true,
+          evidence_score: 9.0,
+          citation_accuracy_score: 10.0,
+          rationale: "Well grounded.",
+        },
+        loop_count: 1,
+        evidence_score: 9.0,
+      },
+    };
+
+    const md = generateMarkdownReport(job);
+    assert.match(md, /# Hybrid Retrieval Study/);
+    assert.match(md, /1\/1 verified/);
+    assert.match(md, /Mean Recall@10 improved by 9\.4%\./);
+    assert.match(md, /chunk-uuid-1/);
+    assert.match(md, /## Generated Scientific Hypotheses/);
+    assert.match(md, /## References/);
+  });
+
+  it("slugifies topic titles safely for filenames", () => {
+    assert.equal(slugifyFilename("Hybrid RAG: pgvector + BM25!"), "hybrid-rag-pgvector-bm25");
+  });
+});

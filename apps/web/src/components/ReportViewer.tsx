@@ -4,10 +4,13 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  Download,
   ExternalLink,
+  FileDown,
   FileText,
   Info,
   Pencil,
+  Printer,
   RotateCcw,
   Sparkles,
   XCircle,
@@ -22,6 +25,12 @@ import {
 } from "@/components/CitationDrawer";
 import { StatusBadge } from "@/components/StatusBadge";
 import { cn } from "@/lib/cn";
+import {
+  downloadTextFile,
+  generateBibTeX,
+  generateMarkdownReport,
+  slugifyFilename,
+} from "@/lib/exporters";
 import {
   buildSourceIndex,
   formatPercent,
@@ -71,6 +80,22 @@ export function ReportViewer({
   const validCitations = verification?.valid_citations ?? 0;
   const totalCitationsChecked = verification?.total_citations_checked ?? 0;
 
+  function handleExportMarkdown() {
+    const slug = slugifyFilename(job.topic);
+    const md = generateMarkdownReport(job);
+    downloadTextFile(`${slug}.md`, md, "text/markdown;charset=utf-8");
+  }
+
+  function handleExportBibTeX() {
+    const slug = slugifyFilename(job.topic);
+    const bib = generateBibTeX(job.sources);
+    downloadTextFile(`${slug}.bib`, bib, "application/x-bibtex;charset=utf-8");
+  }
+
+  function handlePrint() {
+    window.print();
+  }
+
   return (
     <section className="rounded-2xl border border-slate-800/80 bg-[#0f1520] p-5 sm:p-6">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
@@ -85,7 +110,43 @@ export function ReportViewer({
             </span>
           )}
         </div>
-        <StatusBadge status={job.status} />
+        <div className="flex flex-wrap items-center gap-2">
+          {(report || job.sources.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5 print:hidden">
+              {report && (
+                <button
+                  type="button"
+                  onClick={handleExportMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                >
+                  <FileDown className="h-3.5 w-3.5 text-cyan-400" />
+                  Markdown (.md)
+                </button>
+              )}
+              {job.sources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportBibTeX}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5 text-emerald-400" />
+                  BibTeX (.bib)
+                </button>
+              )}
+              {report && (
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
+                >
+                  <Printer className="h-3.5 w-3.5 text-slate-300" />
+                  Print / PDF
+                </button>
+              )}
+            </div>
+          )}
+          <StatusBadge status={job.status} />
+        </div>
       </div>
 
       {/* Metrics Strip */}

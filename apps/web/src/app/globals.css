@@ -76,3 +76,52 @@
   padding: 0.12rem 0.35rem;
   border-radius: 0.25rem;
 }
+
+@media print {
+  @page {
+    margin: 0.65in;
+    size: auto;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body * {
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+
+  main {
+    display: block !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  section,
+  article,
+  div {
+    background-color: transparent !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+  }
+
+  .print\:hidden,
+  header,
+  aside {
+    display: none !important;
+  }
+
+  article {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  a {
+    color: #0369a1 !important;
+    text-decoration: underline !important;
+  }
+}
