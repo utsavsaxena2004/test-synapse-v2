@@ -30,6 +30,7 @@ import {
   type SelectedCitation,
 } from "@/components/CitationDrawer";
 import { ComparisonMatrixTable } from "@/components/ComparisonMatrixTable";
+import { DossierChatPanel } from "@/components/DossierChatPanel";
 import { StatusBadge } from "@/components/StatusBadge";
 import { toggleJobVisibility } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -728,11 +729,9 @@ export function ReportViewer({
         </div>
       )}
 
-      {/* Tab Content: Ask Dossier (wired in Phase 6) */}
+      {/* Tab Content: Ask Dossier */}
       {activeTab === "chat" && (
-        <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-8 text-center text-xs text-slate-400">
-          Grounded follow-up chat is loading...
-        </div>
+        <DossierChatPanel jobId={job.id} onInspectCitation={openCitation} />
       )}
 
       <CitationDrawer

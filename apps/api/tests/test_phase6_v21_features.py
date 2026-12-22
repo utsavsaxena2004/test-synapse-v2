@@ -230,3 +230,150 @@ def test_comparison_matrix_schema_and_backwards_compatibility() -> None:
     modern = FinalResearchReport.model_validate({**legacy_payload, "comparison_matrix": [row]})
     assert len(modern.comparison_matrix) == 1
     assert modern.comparison_matrix[0].external_id == "arxiv:2502.11402"
+
+
+async def test_dossier_chat_filters_hallucinated_citations_and_persists_history(
+    v21_env: dict[str, Any],
+) -> None:
+    from app.agents.schemas import CitationRef, DossierChatAnswer
+    from app.api.routes.chat import get_chat_agent, get_chat_retriever
+    from app.rag.schemas import HybridSearchQuery, HybridSearchResponse, RetrievedChunk
+
+    app = v21_env["app"]
+    client: httpx.AsyncClient = v21_env["client"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+
+    completed_id = v21_env["track"](uuid.uuid4())
+    queued_id = v21_env["track"](uuid.uuid4())
+    valid_chunk_id = uuid.uuid4()
+    fake_chunk_id = str(uuid.uuid4())
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ResearchJob(
+                    id=completed_id,
+                    topic="Hybrid RAG Chat Verification",
+                    status=JobStatus.COMPLETED,
+                    config_json={},
+                ),
+                ResearchJob(
+                    id=queued_id,
+                    topic="Not Ready Job",
+                    status=JobStatus.QUEUED,
+                    config_json={},
+                ),
+            ]
+        )
+        await session.commit()
+
+    chunk = RetrievedChunk(
+        chunk_id=valid_chunk_id,
+        source_id=uuid.uuid4(),
+        external_id="arxiv:2601.77777",
+        source_title="Hybrid RAG Chat Paper",
+        source_url="https://arxiv.org/abs/2601.77777",
+        published_year=2026,
+        section_title="4. Results",
+        page_number=5,
+        content="RRF raised Recall@10 from 0.74 to 0.81 across SciFact.",
+        rrf_score=0.031,
+        vector_rank=1,
+        lexical_rank=1,
+    )
+
+    class _FakeRetriever:
+        async def search(
+            self,
+            _session: AsyncSession,
+            params: HybridSearchQuery,
+        ) -> HybridSearchResponse:
+            assert params.approved_only is True
+            assert params.top_k == 6
+            return HybridSearchResponse(
+                job_id=params.job_id,
+                query=params.query,
+                total_returned=1,
+                latency_ms=4.2,
+                chunks=[chunk],
+            )
+
+    class _FakeChatAgent:
+        async def answer_followup(
+            self,
+            *,
+            topic: str,
+            question: str,
+            chunks: list[RetrievedChunk],
+            history: list[dict[str, str]] | None = None,
+        ) -> tuple[DossierChatAnswer, int]:
+            return (
+                DossierChatAnswer(
+                    answer="RRF boosted Recall@10 from 0.74 to 0.81 on SciFact.",
+                    citations=[
+                        CitationRef(
+                            chunk_id=str(valid_chunk_id),
+                            external_id="arxiv:2601.77777",
+                            source_title="Hybrid RAG Chat Paper",
+                            section_title="4. Results",
+                            page_number=5,
+                            supporting_quote="RRF raised Recall@10 from 0.74 to 0.81.",
+                        ),
+                        CitationRef(
+                            chunk_id=fake_chunk_id,
+                            external_id="arxiv:9999.99999",
+                            source_title="Hallucinated Paper",
+                            section_title="Fake",
+                            page_number=1,
+                            supporting_quote="Fabricated quote.",
+                        ),
+                        CitationRef(
+                            chunk_id=str(valid_chunk_id),
+                            external_id="arxiv:wrong-id",
+                            source_title="Mismatched ID",
+                            section_title="Wrong",
+                            page_number=2,
+                            supporting_quote="Wrong external ID.",
+                        ),
+                    ],
+                    grounded=True,
+                ),
+                180,
+            )
+
+    app.dependency_overrides[get_chat_retriever] = _FakeRetriever
+    app.dependency_overrides[get_chat_agent] = _FakeChatAgent
+
+    # Incomplete job returns 409; missing returns 404
+    assert (
+        await client.post(
+            f"/api/v1/jobs/{queued_id}/chat",
+            json={"question": "What happened?"},
+        )
+    ).status_code == 409
+    assert (
+        await client.post(
+            f"/api/v1/jobs/{uuid.uuid4()}/chat",
+            json={"question": "What happened?"},
+        )
+    ).status_code == 404
+
+    resp = await client.post(
+        f"/api/v1/jobs/{completed_id}/chat",
+        json={"question": "How much did RRF improve Recall@10?"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["grounded"] is True
+    assert body["user_message"]["role"] == "user"
+    assistant = body["assistant_message"]
+    assert assistant["role"] == "assistant"
+    # Only the 1 valid chunk+external_id pair survives deterministic verification
+    assert len(assistant["citations"]) == 1
+    assert assistant["citations"][0]["chunk_id"] == str(valid_chunk_id)
+    assert assistant["citations"][0]["external_id"] == "arxiv:2601.77777"
+
+    hist_resp = await client.get(f"/api/v1/jobs/{completed_id}/chat")
+    assert hist_resp.status_code == 200
+    messages = hist_resp.json()["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]

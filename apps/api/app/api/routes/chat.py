@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import uuid
+from typing import Annotated, Any, Protocol
+
+import structlog
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.factory import PydanticAIAgentBundle
+from app.agents.schemas import CitationRef, DossierChatAnswer
+from app.api.schemas import (
+    ChatHistoryResponse,
+    ChatMessageRequest,
+    ChatMessageResponse,
+    ChatTurnResponse,
+)
+from app.config import get_settings
+from app.db.models import JobChatMessage, JobStatus, ResearchJob
+from app.db.session import get_db
+from app.rag.retriever import HybridRetriever
+from app.rag.schemas import HybridSearchQuery, HybridSearchResponse, RetrievedChunk
+
+logger = structlog.get_logger(__name__)
+
+router = APIRouter(prefix="/api/v1/jobs", tags=["chat"])
+
+
+class ChatRetrieverLike(Protocol):
+    async def search(
+        self,
+        session: AsyncSession,
+        params: HybridSearchQuery,
+    ) -> HybridSearchResponse: ...
+
+
+class ChatAgentLike(Protocol):
+    async def answer_followup(
+        self,
+        *,
+        topic: str,
+        question: str,
+        chunks: list[RetrievedChunk],
+        history: list[dict[str, str]] | None = None,
+    ) -> tuple[DossierChatAnswer, int]: ...
+
+
+def get_chat_retriever() -> ChatRetrieverLike:
+    return HybridRetriever()
+
+
+def get_chat_agent() -> ChatAgentLike:
+    return PydanticAIAgentBundle(settings=get_settings())
+
+
+def filter_verified_citations(
+    citations: list[CitationRef],
+    retrieved_chunks: list[RetrievedChunk],
+) -> list[CitationRef]:
+    """Deterministically keep only citations matching retrieved chunk_id and external_id."""
+    chunk_map: dict[str, RetrievedChunk] = {
+        str(chunk.chunk_id): chunk for chunk in retrieved_chunks
+    }
+    verified: list[CitationRef] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    for cit in citations:
+        matched = chunk_map.get(cit.chunk_id)
+        if matched is None:
+            continue
+        if matched.external_id != cit.external_id:
+            continue
+        dedupe_key = (cit.chunk_id, cit.external_id)
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+        verified.append(
+            cit.model_copy(
+                update={
+                    "source_title": matched.source_title,
+                    "section_title": cit.section_title or matched.section_title,
+                    "page_number": cit.page_number or matched.page_number,
+                }
+            )
+        )
+    return verified
+
+
+def _to_chat_response(msg: JobChatMessage) -> ChatMessageResponse:
+    raw_citations: list[dict[str, Any]] = list(msg.citations_json or [])
+    return ChatMessageResponse(
+        id=msg.id,
+        job_id=msg.job_id,
+        role=msg.role,
+        content=msg.content,
+        citations=raw_citations,
+        created_at=msg.created_at,
+    )
+
+
+@router.get("/{job_id}/chat", response_model=ChatHistoryResponse)
+async def get_job_chat_history(
+    job_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> ChatHistoryResponse:
+    """Return persisted follow-up Q&A history for a research job."""
+    job = await db.get(ResearchJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+
+    rows = list(
+        (
+            await db.execute(
+                select(JobChatMessage)
+                .where(JobChatMessage.job_id == job_id)
+                .order_by(JobChatMessage.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return ChatHistoryResponse(
+        job_id=job_id,
+        messages=[_to_chat_response(row) for row in rows],
+    )
+
+
+@router.post("/{job_id}/chat", response_model=ChatTurnResponse)
+async def post_job_chat_message(
+    job_id: uuid.UUID,
+    payload: ChatMessageRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    retriever: Annotated[ChatRetrieverLike, Depends(get_chat_retriever)],
+    chat_agent: Annotated[ChatAgentLike, Depends(get_chat_agent)],
+) -> ChatTurnResponse:
+    """Answer a follow-up question strictly grounded in the job's approved pgvector chunks."""
+    job = await db.get(ResearchJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+
+    if job.status != JobStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dossier chat is only available after the research job completes.",
+        )
+
+    history_rows = list(
+        (
+            await db.execute(
+                select(JobChatMessage)
+                .where(JobChatMessage.job_id == job_id)
+                .order_by(JobChatMessage.created_at.desc())
+                .limit(6)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    history_rows.reverse()
+    history_ctx = [{"role": row.role, "content": row.content} for row in history_rows]
+
+    search_resp = await retriever.search(
+        db,
+        HybridSearchQuery(
+            job_id=job_id,
+            query=payload.question,
+            top_k=6,
+            approved_only=True,
+        ),
+    )
+
+    answer_obj, tokens_used = await chat_agent.answer_followup(
+        topic=job.topic,
+        question=payload.question,
+        chunks=search_resp.chunks,
+        history=history_ctx,
+    )
+
+    verified_citations = filter_verified_citations(
+        answer_obj.citations,
+        search_resp.chunks,
+    )
+    is_grounded = bool(answer_obj.grounded and verified_citations)
+
+    user_msg = JobChatMessage(
+        job_id=job_id,
+        role="user",
+        content=payload.question,
+        citations_json=[],
+    )
+    assistant_msg = JobChatMessage(
+        job_id=job_id,
+        role="assistant",
+        content=answer_obj.answer,
+        citations_json=[c.model_dump(mode="json") for c in verified_citations],
+    )
+    db.add(user_msg)
+    db.add(assistant_msg)
+
+    if tokens_used > 0:
+        job.total_tokens = int(job.total_tokens or 0) + tokens_used
+
+    await db.commit()
+    await db.refresh(user_msg)
+    await db.refresh(assistant_msg)
+
+    logger.info(
+        "dossier_chat_answered",
+        job_id=str(job_id),
+        chunks_retrieved=len(search_resp.chunks),
+        citations_kept=len(verified_citations),
+        citations_dropped=len(answer_obj.citations) - len(verified_citations),
+        grounded=is_grounded,
+    )
+
+    return ChatTurnResponse(
+        user_message=_to_chat_response(user_msg),
+        assistant_message=_to_chat_response(assistant_msg),
+        grounded=is_grounded,
+    )

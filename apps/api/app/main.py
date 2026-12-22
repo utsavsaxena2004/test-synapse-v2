@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.routes.chat import router as chat_router
 from app.api.routes.jobs import public_router
 from app.api.routes.jobs import router as jobs_router
 from app.config import get_settings
@@ -71,6 +72,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(jobs_router)
+    app.include_router(chat_router)
     app.include_router(public_router)
 
     @app.get("/", tags=["meta"])

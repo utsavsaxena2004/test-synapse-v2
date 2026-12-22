@@ -183,3 +183,23 @@ export interface JobEventListResponse {
   job_id: string;
   events: StreamEvent[];
 }
+
+export interface ChatMessage {
+  id: string;
+  job_id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations: CitationRef[];
+  created_at: string;
+}
+
+export interface ChatHistoryResponse {
+  job_id: string;
+  messages: ChatMessage[];
+}
+
+export interface ChatTurnResponse {
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+  grounded: boolean;
+}

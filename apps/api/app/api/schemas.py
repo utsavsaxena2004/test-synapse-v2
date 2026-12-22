@@ -114,3 +114,35 @@ class ApproveSourcesResponse(BaseModel):
 class JobEventListResponse(BaseModel):
     job_id: uuid.UUID
     events: list[StreamEvent]
+
+
+class ChatMessageRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=2000)
+
+    @field_validator("question")
+    @classmethod
+    def strip_question(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("question must contain at least 2 non-whitespace characters.")
+        return cleaned
+
+
+class ChatMessageResponse(BaseModel):
+    id: uuid.UUID
+    job_id: uuid.UUID
+    role: str
+    content: str
+    citations: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: datetime
+
+
+class ChatHistoryResponse(BaseModel):
+    job_id: uuid.UUID
+    messages: list[ChatMessageResponse] = Field(default_factory=list)
+
+
+class ChatTurnResponse(BaseModel):
+    user_message: ChatMessageResponse
+    assistant_message: ChatMessageResponse
+    grounded: bool

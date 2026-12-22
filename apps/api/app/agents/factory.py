@@ -18,6 +18,7 @@ from tenacity import (
 from app.agents.schemas import (
     CitationVerificationReport,
     CriticVerdict,
+    DossierChatAnswer,
     ResearchPlan,
     SynthesisOutput,
     TheoristOutput,
@@ -238,6 +239,19 @@ class PydanticAIAgentBundle:
             ),
         )
 
+        self.chat_agent: Agent[None, DossierChatAnswer] = Agent(
+            model=resolved_fast,
+            output_type=DossierChatAnswer,
+            name="synapse_dossier_chat",
+            instructions=(
+                "You are Synapse's Dossier Research Assistant. Answer the user's follow-up "
+                "question strictly using the provided evidence chunks. Copy exact chunk_id, "
+                "external_id, source_title, section_title, page_number, and a verbatim "
+                "supporting_quote from the retrieved chunks. If the chunks do not contain "
+                "sufficient evidence, explicitly say so and set grounded=False with no citations."
+            ),
+        )
+
     async def plan(
         self,
         *,
@@ -300,4 +314,43 @@ class PydanticAIAgentBundle:
             "Evaluate rigor, bias, coverage gaps, and citation accuracy."
         )
         result = await _run_with_retry(self.critic_agent, prompt)
+        return result.output, _extract_tokens(result)
+
+    async def answer_followup(
+        self,
+        *,
+        topic: str,
+        question: str,
+        chunks: list[RetrievedChunk],
+        history: list[dict[str, str]] | None = None,
+    ) -> tuple[DossierChatAnswer, int]:
+        if not chunks:
+            return (
+                DossierChatAnswer(
+                    answer=(
+                        "I could not find relevant passages in this dossier's approved "
+                        "sources to answer that question."
+                    ),
+                    citations=[],
+                    grounded=False,
+                ),
+                0,
+            )
+
+        evidence_block = format_chunks_for_prompt(chunks)
+        history_block = ""
+        if history:
+            formatted = "\n".join(
+                f"{msg['role'].upper()}: {msg['content']}" for msg in history[-6:]
+            )
+            history_block = f"\n\nRecent Conversation:\n{formatted}"
+
+        prompt = (
+            f"Dossier Topic: {topic}\n"
+            f"User Question: {question}"
+            f"{history_block}\n\n"
+            f"Retrieved Evidence Chunks:\n{evidence_block}\n\n"
+            "Provide a concise, grounded answer with verbatim citations."
+        )
+        result = await _run_with_retry(self.chat_agent, prompt)
         return result.output, _extract_tokens(result)

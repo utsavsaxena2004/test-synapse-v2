@@ -180,3 +180,29 @@ export function getPublicReport(
     baseUrl,
   );
 }
+
+export function getJobChatHistory(
+  jobId: string,
+  baseUrl?: string,
+): Promise<import("../types/synapse").ChatHistoryResponse> {
+  return requestJson<import("../types/synapse").ChatHistoryResponse>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/chat`,
+    { method: "GET" },
+    baseUrl,
+  );
+}
+
+export function sendJobChatMessage(
+  jobId: string,
+  question: string,
+  baseUrl?: string,
+): Promise<import("../types/synapse").ChatTurnResponse> {
+  return requestJson<import("../types/synapse").ChatTurnResponse>(
+    `/api/v1/jobs/${encodeURIComponent(jobId)}/chat`,
+    {
+      method: "POST",
+      body: JSON.stringify({ question }),
+    },
+    baseUrl,
+  );
+}

@@ -84,6 +84,9 @@ class ResearchJob(Base):
     events: Mapped[list["JobEvent"]] = relationship(
         back_populates="job", cascade="all, delete-orphan"
     )
+    chat_messages: Mapped[list["JobChatMessage"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
 
 
 class Source(Base):
@@ -185,4 +188,27 @@ class JobEvent(Base):
 
     __table_args__ = (
         Index("ix_job_events_job_id_id", "job_id", "id"),
+    )
+
+
+class JobChatMessage(Base):
+    __tablename__ = "job_chat_messages"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("research_jobs.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    citations_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, default=list
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    job: Mapped["ResearchJob"] = relationship(back_populates="chat_messages")
+
+    __table_args__ = (
+        Index("ix_job_chat_messages_job_created", "job_id", "created_at"),
     )
