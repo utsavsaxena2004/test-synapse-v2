@@ -187,3 +187,46 @@ async def test_public_report_visibility_toggle_and_privacy_guards(
     assert patch_off.status_code == 200
     assert patch_off.json()["public_url"] is None
     assert (await client.get(f"/api/v1/public/reports/{completed_id}")).status_code == 404
+
+
+def test_comparison_matrix_schema_and_backwards_compatibility() -> None:
+    from app.agents.schemas import FinalResearchReport, PaperComparisonRow
+
+    legacy_payload: dict[str, Any] = {
+        "topic": "Legacy Dossier Without Matrix",
+        "executive_summary": "Older persisted report format before v2.1.",
+        "findings": [],
+        "hypotheses": [],
+        "citation_verification": {
+            "total_citations_checked": 0,
+            "valid_citations": 0,
+            "invalid_chunk_ids": [],
+            "mismatched_external_ids": [],
+            "uncited_findings_count": 0,
+            "invalid_hypothesis_external_ids": [],
+            "integrity_ratio": 1.0,
+            "passed": True,
+        },
+        "critic_verdict": {
+            "evidence_score": 8.0,
+            "citation_accuracy_score": 9.0,
+            "passed": True,
+            "rationale": "Legacy report validated cleanly.",
+        },
+        "loop_count": 0,
+        "evidence_score": 8.0,
+    }
+    legacy = FinalResearchReport.model_validate(legacy_payload)
+    assert legacy.comparison_matrix == []
+
+    row = PaperComparisonRow(
+        external_id="arxiv:2502.11402",
+        paper_title="Rank-Fusion Mechanics",
+        methodology="HNSW + GIN with RRF k=60",
+        datasets_or_benchmarks="SciFact, BioASQ",
+        key_results="+9.4% Recall@10 over dense-only",
+        limitations="Corpora below 2M chunks",
+    )
+    modern = FinalResearchReport.model_validate({**legacy_payload, "comparison_matrix": [row]})
+    assert len(modern.comparison_matrix) == 1
+    assert modern.comparison_matrix[0].external_id == "arxiv:2502.11402"

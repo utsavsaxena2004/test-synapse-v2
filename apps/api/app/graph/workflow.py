@@ -411,6 +411,7 @@ def build_research_workflow(
             hypotheses=theorist.hypotheses,
             open_research_questions=theorist.open_research_questions,
             contradictions_or_gaps=synthesis.contradictions_or_gaps,
+            comparison_matrix=synthesis.comparison_matrix,
             citation_verification=citation_report,
             critic_verdict=verdict,
             sources_used=list(state.get("candidate_sources") or []),

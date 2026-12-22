@@ -60,12 +60,24 @@ class EvidenceFinding(BaseModel):
     limitations: str | None = Field(default=None, max_length=600)
 
 
+class PaperComparisonRow(BaseModel):
+    """Structured cross-paper comparison row grounded in retrieved evidence chunks."""
+
+    external_id: str = Field(..., min_length=1)
+    paper_title: str = Field(..., min_length=1)
+    methodology: str = Field(..., min_length=1, max_length=600)
+    datasets_or_benchmarks: str = Field(..., min_length=1, max_length=500)
+    key_results: str = Field(..., min_length=1, max_length=700)
+    limitations: str = Field(..., min_length=1, max_length=500)
+
+
 class SynthesisOutput(BaseModel):
     """Output of the Summarizer agent."""
 
     executive_summary: str = Field(..., min_length=20, max_length=3000)
     findings: list[EvidenceFinding] = Field(..., min_length=1, max_length=15)
     contradictions_or_gaps: list[str] = Field(default_factory=list, max_length=10)
+    comparison_matrix: list[PaperComparisonRow] = Field(default_factory=list, max_length=15)
 
 
 class Hypothesis(BaseModel):
@@ -146,8 +158,17 @@ class FinalResearchReport(BaseModel):
     hypotheses: list[Hypothesis]
     open_research_questions: list[str] = Field(default_factory=list)
     contradictions_or_gaps: list[str] = Field(default_factory=list)
+    comparison_matrix: list[PaperComparisonRow] = Field(default_factory=list, max_length=15)
     citation_verification: CitationVerificationReport
     critic_verdict: CriticVerdict
     sources_used: list[CandidateSource] = Field(default_factory=list)
     loop_count: int = Field(ge=0)
     evidence_score: float = Field(..., ge=0.0, le=10.0)
+
+
+class DossierChatAnswer(BaseModel):
+    """Structured answer emitted by the grounded Dossier Chat agent."""
+
+    answer: str = Field(..., min_length=1, max_length=4000)
+    citations: list[CitationRef] = Field(default_factory=list)
+    grounded: bool = True

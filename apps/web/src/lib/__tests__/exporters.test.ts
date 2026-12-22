@@ -5,6 +5,7 @@ import type { JobDetail, SourceItem } from "../../types/synapse";
 import {
   escapeBibTeX,
   generateBibTeX,
+  generateComparisonCsv,
   generateMarkdownReport,
   makeCitationKey,
   slugifyFilename,
@@ -145,5 +146,20 @@ describe("Phase 3 - BibTeX & Markdown Exporters", () => {
 
   it("slugifies topic titles safely for filenames", () => {
     assert.equal(slugifyFilename("Hybrid RAG: pgvector + BM25!"), "hybrid-rag-pgvector-bm25");
+  });
+
+  it("exports comparison matrix rows as RFC-4180 escaped CSV", () => {
+    const csv = generateComparisonCsv([
+      {
+        external_id: "arxiv:2601.12345",
+        paper_title: 'Paper "Alpha", v2',
+        methodology: "HNSW + GIN",
+        datasets_or_benchmarks: "SciFact",
+        key_results: "+9.4% Recall@10",
+        limitations: "Small corpus",
+      },
+    ]);
+    assert.match(csv, /^Paper Title,External ID,Methodology,Datasets \/ Benchmarks,Key Results,Limitations/);
+    assert.match(csv, /"Paper ""Alpha"", v2","arxiv:2601\.12345"/);
   });
 });

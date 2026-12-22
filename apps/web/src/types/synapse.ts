@@ -114,6 +114,15 @@ export interface CriticVerdict {
   follow_up_queries?: string[];
 }
 
+export interface PaperComparisonRow {
+  external_id: string;
+  paper_title: string;
+  methodology: string;
+  datasets_or_benchmarks: string;
+  key_results: string;
+  limitations: string;
+}
+
 export interface FinalResearchReport {
   topic: string;
   executive_summary: string;
@@ -121,6 +130,7 @@ export interface FinalResearchReport {
   hypotheses: Hypothesis[];
   open_research_questions: string[];
   contradictions_or_gaps: string[];
+  comparison_matrix?: PaperComparisonRow[];
   citation_verification: CitationVerificationReport;
   critic_verdict: CriticVerdict;
   sources_used?: unknown[];

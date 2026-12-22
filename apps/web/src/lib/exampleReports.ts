@@ -177,6 +177,32 @@ export const EXAMPLE_DOSSIERS: ExampleDossier[] = [
         contradictions_or_gaps: [
           "Limited head-to-head cost comparisons between pgvector HNSW RAM usage and disk-backed DiskANN/hybrid appliances beyond 20M chunks.",
         ],
+        comparison_matrix: [
+          {
+            external_id: "arxiv:2502.11402",
+            paper_title: "Rank-Fusion Mechanics for Technical Literature Retrieval",
+            methodology: "pgvector HNSW cosine + PostgreSQL GIN tsvector fused via RRF (k=60)",
+            datasets_or_benchmarks: "SciFact, BioASQ, arXiv-CS (<2M chunks)",
+            key_results: "+9.4% Recall@10 (0.742 → 0.812) with zero supervised tuning",
+            limitations: "Static k=60 can under-weight rank-1 exact lexical matches",
+          },
+          {
+            external_id: "arxiv:2508.04917",
+            paper_title: "Exact-Term Sensitivity in Biomedical & Chemical Embeddings",
+            methodology: "Dense bi-encoder vs BM25/tsvector hybrid ablation on technical identifiers",
+            datasets_or_benchmarks: "Biomedical gene symbols, IUPAC & versioned method queries",
+            key_results: "Lexical leg recovered 11.2%–18.4% Recall@10 dropped by dense search",
+            limitations: "English stemming over-normalizes specialized abbreviations",
+          },
+          {
+            external_id: "openalex:W4409128831",
+            paper_title: "Single-Database Hybrid Indexing: Operational Trade-offs of pgvector HNSW",
+            methodology: "Single-Postgres HNSW + GIN hybrid benchmark under transactional writes",
+            datasets_or_benchmarks: "5M scientific chunks with relational metadata filters",
+            key_results: "54ms p95 hybrid latency with zero cross-store sync lag",
+            limitations: "Write amplification & RAM pressure when index exceeds shared_buffers",
+          },
+        ],
         citation_verification: {
           total_citations_checked: 3,
           valid_citations: 3,
@@ -326,6 +352,24 @@ export const EXAMPLE_DOSSIERS: ExampleDossier[] = [
         contradictions_or_gaps: [
           "Limited public telemetry comparing lossless speculative speedups against quantization-only (NVFP4) latency budgets.",
         ],
+        comparison_matrix: [
+          {
+            external_id: "arxiv:2511.02819",
+            paper_title: "Eagle-3 & Self-Drafting Heads Under High Serving Concurrency",
+            methodology: "Wall-clock continuous batching benchmark (B=1..64) on H200 FP8 kernels",
+            datasets_or_benchmarks: "Summarization & code generation serving traces",
+            key_results: "2.7x speedup at B=1, 1.9x at B=8; inverts to 0.93x beyond B=32",
+            limitations: "Single GPU class (H200); MoE crossover points not isolated",
+          },
+          {
+            external_id: "semantic_scholar:9f2c8b1e44",
+            paper_title: "Adaptive Draft Length Scheduling for Structured JSON Outputs",
+            methodology: "Per-token acceptance profiling across schema vs free-form spans",
+            datasets_or_benchmarks: "JSON schema extraction, SQL, typed tool-call suites",
+            key_results: "0.91 acceptance on schema syntax vs 0.58 on reasoning prose",
+            limitations: "Sensitive to draft-target tokenizer alignment & temperature",
+          },
+        ],
         citation_verification: {
           total_citations_checked: 2,
           valid_citations: 2,
@@ -467,6 +511,24 @@ export const EXAMPLE_DOSSIERS: ExampleDossier[] = [
         ],
         contradictions_or_gaps: [
           "Few standardized benchmarks jointly score hypothesis novelty alongside strict citation precision.",
+        ],
+        comparison_matrix: [
+          {
+            external_id: "arxiv:2505.09104",
+            paper_title: "External Verifiers vs Intrinsic Self-Correction in Research Agents",
+            methodology: "Controlled ablation: single-pass vs LLM-only critic vs deterministic chunk-ID gate",
+            datasets_or_benchmarks: "Scientific literature synthesis & multi-hop citation QA",
+            key_results: "Fabricated citations cut from 14.8% (single) / 6.4% (LLM critic) to 2.5%",
+            limitations: "Verifies provenance existence rather than nuanced numerical entailment",
+          },
+          {
+            external_id: "arxiv:2601.03371",
+            paper_title: "Diminishing Returns in Cyclic Refinement Past Two Retrieval Loops",
+            methodology: "Cost-accuracy Pareto sweep across 0–5 critique-and-retrieve cycles",
+            datasets_or_benchmarks: "Long-horizon academic survey benchmarks",
+            key_results: "Loops 1–2 capture 89% of recall gain; loops 3–5 cost 3.1x for +1.6% recall",
+            limitations: "Optimal knee shifts higher on sparse interdisciplinary queries",
+          },
         ],
         citation_verification: {
           total_citations_checked: 2,

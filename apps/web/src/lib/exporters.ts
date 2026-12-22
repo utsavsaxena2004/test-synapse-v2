@@ -264,6 +264,43 @@ export function generateMarkdownReport(job: JobDetail): string {
   return lines.join("\n");
 }
 
+export function generateComparisonCsv(
+  rows: Array<{
+    external_id: string;
+    paper_title: string;
+    methodology: string;
+    datasets_or_benchmarks: string;
+    key_results: string;
+    limitations: string;
+  }>,
+): string {
+  const escCsv = (val: string) => {
+    const safe = val.replace(/"/g, '""');
+    return `"${safe}"`;
+  };
+  const header = [
+    "Paper Title",
+    "External ID",
+    "Methodology",
+    "Datasets / Benchmarks",
+    "Key Results",
+    "Limitations",
+  ].join(",");
+  const body = rows.map((row) =>
+    [
+      row.paper_title,
+      row.external_id,
+      row.methodology,
+      row.datasets_or_benchmarks,
+      row.key_results,
+      row.limitations,
+    ]
+      .map(escCsv)
+      .join(","),
+  );
+  return `${[header, ...body].join("\n")}\n`;
+}
+
 export function downloadTextFile(
   filename: string,
   content: string,

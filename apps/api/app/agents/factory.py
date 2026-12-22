@@ -208,7 +208,10 @@ class PydanticAIAgentBundle:
             instructions=(
                 "You are Synapse's Evidence Synthesizer. Produce findings strictly grounded in the "
                 "provided evidence chunks. Every citation MUST copy the exact chunk_id and "
-                "external_id verbatim from the prompt. Never fabricate IDs or uncited claims."
+                "external_id verbatim from the prompt. Never fabricate IDs or uncited claims. "
+                "Also populate comparison_matrix with one row per distinct cited paper detailing "
+                "methodology, datasets_or_benchmarks, key_results, and limitations grounded only "
+                "in the retrieved chunks (use 'Not reported in retrieved excerpts' when omitted)."
             ),
         )
 
