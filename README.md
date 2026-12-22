@@ -1,6 +1,6 @@
-# Synapse 2.0 — Autonomous Multi-Agent Scientific Research Engine
+# Synapse v2.1 — Autonomous Multi-Agent Scientific Research Engine
 
-![Version](https://img.shields.io/badge/version-2.0.0-blue)
+![Version](https://img.shields.io/badge/version-2.1.0-blue)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?logo=nodedotjs&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
@@ -27,10 +27,10 @@
 
 **Frontend**
 
-![Next.js](https://img.shields.io/badge/Next.js-14-000000?logo=nextdotjs&logoColor=white)
-![React](https://img.shields.io/badge/React-Server_Components-61DAFB?logo=react&logoColor=black)
+![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?logo=tailwindcss&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?logo=tailwindcss&logoColor=white)
 
 **Data Sources**
 
@@ -42,22 +42,23 @@
 
 ![uv](https://img.shields.io/badge/uv-package_manager-DE5FE9?logo=uv&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-linter-D7FF64?logo=ruff&logoColor=black)
-![Pytest](https://img.shields.io/badge/Pytest-32_tests-0A9EDC?logo=pytest&logoColor=white)
-![Jest](https://img.shields.io/badge/Jest-9_tests-C21325?logo=jest&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-61_tests-0A9EDC?logo=pytest&logoColor=white)
+![Node Test](https://img.shields.io/badge/tsx_--test-15_tests-339933?logo=nodedotjs&logoColor=white)
 
 ---
 
 ## Table of Contents
 
 - [Overview](#overview)
+- [Synapse v2.1 Features](#synapse-v21-features)
 - [Key Features & Capabilities (v2.0.0)](#key-features--capabilities-v200)
 - [System Architecture & Pipeline Flow](#system-architecture--pipeline-flow)
 - [Tech Stack & Architecture Matrix](#tech-stack--architecture-matrix)
 - [Repository Structure](#repository-structure)
 - [Quick Start & Local Setup](#quick-start--local-setup)
+- [Cloud Deployment Guide](#cloud-deployment-guide)
 - [Running Tests & Quality Checks](#running-tests--quality-checks)
 - [Engineering Challenges & Hardening Highlights](#engineering-challenges--hardening-highlights)
-- [Roadmap (Phase 7-8)](#roadmap-phase-7-8)
 - [Security & Git Hygiene Notes](#security--git-hygiene-notes)
 
 ---
@@ -79,6 +80,21 @@ Synapse 2.0 fundamentally restructures autonomous academic research through a **
 5. **Strictly Cited Synthesis:** Generates grounded literature reviews and novel scientific hypotheses with precise, traceable inline citations linked directly to database chunk identifiers.
 6. **Deterministic Citation Verification:** Bypasses LLM self-evaluation by executing a pure-Python verification engine that audits every single claim, chunk ID, and external source identifier against raw database records.
 7. **Adversarial Critique & Self-Correction:** Subjects synthesized reports to an independent Critic Agent that detects logical gaps, weak citations, or ungrounded assertions, dynamically triggering LangGraph state revisions until strict quality criteria are met.
+
+---
+
+## Synapse v2.1 Features
+
+Synapse **v2.1** upgrades the research engine into a publicly deployable scientific workbench:
+
+- **Fixed Citation Provenance & Interactive Drawer:** Aligned frontend TypeScript schemas with backend `CitationVerificationReport` (`valid_citations / total_citations_checked`), surfacing finding confidence scores, limitations callouts, and a slide-over `CitationDrawer` with verbatim supporting quotes, section/page metadata, copyable chunk IDs, and direct Paper/PDF links.
+- **Product-Grade Tailwind CSS v4 Workbench:** Replaced developer-console CSS with an Obsidian scientific UI (`Inter` + `JetBrains Mono`), a 6-stage horizontal pipeline stepper, collapsible **Engine Telemetry**, collapsible **Advanced Settings**, searchable **HITL Source Triage Board**, and 3 pre-loaded verified sample dossiers on first load.
+- **One-Click Academic Exports:** Export dossiers as **Markdown (`.md`)**, Overleaf-ready **BibTeX (`.bib`)** with deterministic keys and LaTeX escaping, **Comparison Matrix CSV**, or print-ready **PDF** via clean `@media print` stylesheets.
+- **Public Shareable Report Links (`/report/[id]`):** Toggle completed reports public via `PATCH /api/v1/jobs/{job_id}/visibility` to share standalone read-only dossiers at `/report/[id]` (private or incomplete IDs uniformly return `404`).
+- **Structured Paper Comparison Matrix:** The Summarizer populates structured cross-paper rows (`methodology`, `datasets_or_benchmarks`, `key_results`, `limitations`), displayed in a dedicated **Comparison Matrix** tab with CSV export.
+- **Chat with This Dossier:** Grounded follow-up Q&A (`GET`/`POST /api/v1/jobs/{job_id}/chat`) powered by `HybridRetriever` over approved `pgvector` chunks with deterministic citation filtering and persisted `job_chat_messages`.
+- **Session Scoping, Rate Limiting & Ephemeral BYOK:** Anonymous browser session IDs (`X-Synapse-Session-Id`) isolate user histories; Redis enforces a configurable free daily quota (`FREE_DAILY_JOB_LIMIT`, returning HTTP `429` + `Retry-After`); users can bring their own **Gemini / OpenAI / Anthropic** API key stored solely in browser `localStorage` and handed to the worker via delete-on-read Redis keys (never persisted in Postgres or logs).
+- **Low-RAM Deployment Safety:** `allow_pdf_ingestion` defaults to `false` across UI, API, and worker so small cloud containers avoid Docling OOMs.
 
 ---
 
@@ -350,36 +366,66 @@ npm run dev
 
 ---
 
-## Running Tests & Quality Checks
+## Cloud Deployment Guide
 
-Synapse 2.0 enforces strict code quality standards across backend engines and frontend user interface components.
+Synapse v2.1 can be deployed either via managed cloud services (recommended low-ops path) or self-hosted via `infra/docker-compose.prod.yml`.
+
+### Option A: Managed Cloud Stack (Vercel + Neon + Upstash + Railway/Render)
+
+1. **PostgreSQL + `pgvector` (Neon or Supabase):**
+   - Provision a Postgres 16 database and enable `pgvector`: `CREATE EXTENSION IF NOT EXISTS vector;`
+   - Copy the async SQLAlchemy DSN: `postgresql+asyncpg://USER:PASS@HOST/DB?ssl=require`
+2. **Redis 7 (Upstash Redis):**
+   - Provision a Redis database and copy the TLS URL (`rediss://...`).
+3. **Standalone MCP Tool Server (Railway or Render):**
+   - Root directory: `packages/mcp-research-tools` (uses `packages/mcp-research-tools/Dockerfile`)
+   - Env vars: `REDIS_URL`, optional `SERPER_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`
+   - Expose port `8003`; note the public URL (e.g. `https://mcp.synapse.example.com/mcp`).
+4. **FastAPI Gateway Service (Railway or Render):**
+   - Root directory: `apps/api` (uses `apps/api/Dockerfile`)
+   - Run migration once (or as release command): `alembic upgrade head`
+   - Env vars: see `.env.production.example` (`APP_ENV=production`, `DATABASE_URL`, `REDIS_URL`, `MCP_SERVER_URL`, `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`, `FREE_DAILY_JOB_LIMIT=3`, and at least one host LLM key).
+   - Healthcheck path: `/health`.
+5. **ARQ Background Worker Service (Railway or Render):**
+   - Same image/directory as API (`apps/api/Dockerfile`) and same env vars.
+   - Override start command to: `arq app.worker.WorkerSettings`
+6. **Next.js Workbench (Vercel):**
+   - Root directory: `apps/web`
+   - Set `NEXT_PUBLIC_API_BASE_URL=https://<your-api-host>` so browser SSE streams connect directly to FastAPI without serverless proxy buffering.
+
+### Option B: Self-Hosted Docker Compose
+
+```bash
+cp .env.production.example .env.production
+# Edit .env.production with strong POSTGRES_PASSWORD and LLM API key(s)
+docker compose -f infra/docker-compose.prod.yml --env-file .env.production up -d --build
+```
+
+---
+
+## Running Tests & Quality Checks
 
 ### Backend Verification (Python Suite)
 
-Run Ruff linting and execute the full unit and integration test suite:
-
 ```bash
+# FastAPI + Worker + RAG + v2.1 API tests (requires Postgres + Redis for integration tests)
 cd apps/api
+APP_ENV=test uv run alembic upgrade head
+APP_ENV=test uv run pytest -v
+uv run ruff check app/api/routes/chat.py app/api/routes/jobs.py app/services/rate_limit.py tests/test_phase6_v21_features.py
 
-# Run static analysis and lint checks
-uv run ruff check app tests
-
-# Execute full Pytest suite (32 unit & integration tests)
+# Standalone MCP server tests
+cd ../../packages/mcp-research-tools
 uv run pytest -v
 ```
 
 ### Frontend Verification (TypeScript Suite)
 
-Validate type safety and run component test suites:
-
 ```bash
 cd apps/web
-
-# Execute TypeScript compiler checks
 npm run typecheck
-
-# Run Jest component tests (9 unit tests)
-npm test
+npm test          # 15 unit tests via tsx --test
+npm run build
 ```
 
 ---
@@ -399,22 +445,11 @@ For detailed root-cause analyses and code fixes, refer to the companion document
 
 ---
 
-## Roadmap (Phase 7-8)
-
-The upcoming engineering roadmap for Synapse 2.0 includes:
-
-- [ ] **Cross-Provider Model Failover:** Implement `FallbackModel` chains using Groq and OpenRouter to ensure continuous operation during upstream API outages.
-- [ ] **Graph RAG Integration:** Deploy Neo4j knowledge graph persistence to enable cross-paper entity extraction and interactive visual network navigation via React Flow.
-- [ ] **Multi-Format Export Engine:** Add one-click export capabilities for completed dossiers into Markdown, JSON-LD, and fully formatted BibTeX reference files.
-- [ ] **Observability & Evaluation Gates:** Integrate Langfuse OpenTelemetry tracing and automated continuous evaluation checks using RAGAS and DeepEval frameworks.
-- [ ] **Cloud Native Deployment:** Provide production-ready multi-stage Dockerfiles, Helm charts, and Terraform modules for AWS EKS and GCP GKE deployments.
-
----
-
 ## Security & Git Hygiene Notes
 
 Maintainers and contributors must strictly follow these security practices:
 
-- **Environment Variables:** Never commit `.env` files or exposed credentials to source control. Ensure `.env` is listed in all `.gitignore` manifests.
-- **Secret Management:** Production deployments must source credentials from secure stores such as AWS Secrets Manager, HashiCorp Vault, or GCP Secret Manager.
+- **Environment Variables:** Never commit `.env` or `.env.production` files or exposed credentials to source control. Copy from `.env.example` or `.env.production.example`.
+- **BYOK Isolation:** User-supplied API keys (`X-Synapse-LLM-Key`) are held only in browser `localStorage`, transferred to the worker via short-TTL delete-on-read Redis entries (`synapse:byok:{job_id}`), instantiated via per-job PydanticAI providers without mutating `os.environ`, and never stored in PostgreSQL or logs.
+- **Secret Management:** Production deployments must source host credentials from secure stores such as platform secrets, AWS Secrets Manager, HashiCorp Vault, or GCP Secret Manager.
 - **Credential Rotation:** If an API key is accidentally exposed during local testing, revoke and rotate the secret immediately before pushing code to public repositories.

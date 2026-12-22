@@ -5,6 +5,18 @@ const apiBaseUrl = (
 ).replace(/\/+$/, "");
 
 const nextConfig: NextConfig = {
+  async headers() {
+    return [
+      {
+        source: "/api/v1/jobs/:jobId/stream",
+        headers: [
+          { key: "Cache-Control", value: "no-cache, no-transform" },
+          { key: "Connection", value: "keep-alive" },
+          { key: "X-Accel-Buffering", value: "no" },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [
       {
