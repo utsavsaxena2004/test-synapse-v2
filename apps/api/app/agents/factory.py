@@ -24,6 +24,7 @@ from app.agents.schemas import (
     TheoristOutput,
 )
 from app.config import Settings, get_settings
+from app.logging_config import redact_secrets
 from app.rag.schemas import RetrievedChunk
 
 logger = structlog.get_logger(__name__)
@@ -46,16 +47,22 @@ def _is_retryable_llm_error(exc: BaseException) -> bool:
     )
 
 
-async def _run_with_retry(agent: Agent[Any, Any], prompt: str) -> Any:
+async def _run_with_retry(
+    agent: Agent[Any, Any],
+    prompt: str,
+    *,
+    extra_secrets: tuple[str, ...] = (),
+) -> Any:
     """Execute a PydanticAI agent call with a per-attempt timeout and exponential backoff."""
 
     def _log_before_sleep(retry_state: RetryCallState) -> None:
         exc = retry_state.outcome.exception() if retry_state.outcome else None
+        raw_err = repr(exc)[:300] if exc else "unknown"
         logger.warning(
             "llm_agent_retrying_transient_error",
             agent=agent.name,
             next_attempt=retry_state.attempt_number + 1,
-            error=repr(exc)[:300] if exc else "unknown",
+            error=redact_secrets(raw_err, extra_secrets=extra_secrets),
         )
 
     async for attempt in AsyncRetrying(
@@ -225,6 +232,7 @@ class PydanticAIAgentBundle:
         byok_override: tuple[str, str] | None = None,
     ) -> None:
         self._settings = settings or get_settings()
+        self._extra_secrets: tuple[str, ...] = (byok_override[1],) if byok_override else ()
 
         if byok_override is not None:
             byok_provider, byok_key = byok_override
@@ -319,7 +327,11 @@ class PydanticAIAgentBundle:
         prompt = f"Research Topic: {topic}"
         if previous_feedback:
             prompt += f"\n\nPrior Critic Feedback to address:\n{previous_feedback}"
-        result = await _run_with_retry(self.planner_agent, prompt)
+        result = await _run_with_retry(
+            self.planner_agent,
+            prompt,
+            extra_secrets=self._extra_secrets,
+        )
         return result.output, _extract_tokens(result)
 
     async def summarize(
@@ -334,7 +346,11 @@ class PydanticAIAgentBundle:
             f"Retrieved Evidence Chunks:\n{evidence_block}\n\n"
             "Synthesize key findings with verbatim chunk_id and external_id citations."
         )
-        result = await _run_with_retry(self.summarizer_agent, prompt)
+        result = await _run_with_retry(
+            self.summarizer_agent,
+            prompt,
+            extra_secrets=self._extra_secrets,
+        )
         return result.output, _extract_tokens(result)
 
     async def theorize(
@@ -351,7 +367,11 @@ class PydanticAIAgentBundle:
             f"Synthesis JSON:\n{synthesis.model_dump_json(indent=2)}\n\n"
             "Generate testable scientific hypotheses grounded in these findings."
         )
-        result = await _run_with_retry(self.theorist_agent, prompt)
+        result = await _run_with_retry(
+            self.theorist_agent,
+            prompt,
+            extra_secrets=self._extra_secrets,
+        )
         return result.output, _extract_tokens(result)
 
     async def critique(
@@ -371,7 +391,11 @@ class PydanticAIAgentBundle:
             f"Hypotheses:\n{theorist.model_dump_json(indent=2)}\n\n"
             "Evaluate rigor, bias, coverage gaps, and citation accuracy."
         )
-        result = await _run_with_retry(self.critic_agent, prompt)
+        result = await _run_with_retry(
+            self.critic_agent,
+            prompt,
+            extra_secrets=self._extra_secrets,
+        )
         return result.output, _extract_tokens(result)
 
     async def answer_followup(
@@ -410,5 +434,9 @@ class PydanticAIAgentBundle:
             f"Retrieved Evidence Chunks:\n{evidence_block}\n\n"
             "Provide a concise, grounded answer with verbatim citations."
         )
-        result = await _run_with_retry(self.chat_agent, prompt)
+        result = await _run_with_retry(
+            self.chat_agent,
+            prompt,
+            extra_secrets=self._extra_secrets,
+        )
         return result.output, _extract_tokens(result)

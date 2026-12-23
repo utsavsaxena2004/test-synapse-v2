@@ -241,8 +241,49 @@ def create_server() -> MCPServer:
 mcp = create_server()
 
 
+class BearerAuthMiddleware:
+    """ASGI middleware enforcing Authorization: Bearer <token> using constant-time comparison."""
+
+    def __init__(self, app: Any, token: str) -> None:
+        self._app = app
+        self._expected = f"Bearer {token}".encode()
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            headers = dict(scope.get("headers") or [])
+            provided = headers.get(b"authorization", b"")
+            import hmac
+
+            if not hmac.compare_digest(provided, self._expected):
+                body = b'{"error":"Unauthorized"}'
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 401,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"www-authenticate", b"Bearer"),
+                            (b"content-length", str(len(body)).encode()),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": body})
+                return
+        await self._app(scope, receive, send)
+
+
+def build_http_app(*, host: str = "127.0.0.1", auth_token: str | None = None) -> Any:
+    """Build the Streamable HTTP ASGI app, wrapped with bearer auth when token is configured."""
+    app = mcp.streamable_http_app(host=host)
+    token = auth_token if auth_token is not None else get_settings().mcp_auth_token
+    cleaned = (token or "").strip()
+    if cleaned:
+        return BearerAuthMiddleware(app, cleaned)
+    return app
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Synapse 2.0 MCP Research Tool Server")
+    parser = argparse.ArgumentParser(description="Synapse v2.1 MCP Research Tool Server")
     parser.add_argument(
         "--transport",
         choices=("stdio", "streamable-http"),
@@ -250,11 +291,26 @@ def main() -> None:
         help="Transport protocol (default: stdio)",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for streamable-http")
-    parser.add_argument("--port", type=int, default=8001, help="Bind port for streamable-http")
+    parser.add_argument("--port", type=int, default=8003, help="Bind port for streamable-http")
     args = parser.parse_args()
 
     if args.transport == "streamable-http":
-        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+        settings = get_settings()
+        token = (settings.mcp_auth_token or "").strip()
+        if not token and args.host not in {"127.0.0.1", "localhost", "::1"}:
+            logger.warning(
+                "mcp_http_server_unauthenticated_bind",
+                host=args.host,
+                port=args.port,
+                hint="Set MCP_AUTH_TOKEN or keep port internal on a private Docker network.",
+            )
+        import uvicorn
+
+        uvicorn.run(
+            build_http_app(host=args.host, auth_token=token or None),
+            host=args.host,
+            port=args.port,
+        )
     else:
         mcp.run(transport="stdio")
 

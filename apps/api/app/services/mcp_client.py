@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 from typing import Any, Protocol
+from urllib.parse import urlparse
 
+import httpx2
 import structlog
 from mcp.client import streamable_http
 from mcp.client.session import ClientSession
@@ -15,6 +18,24 @@ from app.config import Settings, get_settings
 logger = structlog.get_logger(__name__)
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _safe_http_url(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return cleaned
+    return None
+
+
+def make_web_external_id(url: str) -> str:
+    """Build a collision-resistant external_id fitting within String(255)."""
+    if len(url) <= 240:
+        return f"web:{url}"
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+    return f"web:{url[:220]}#{digest}"
 
 
 class MCPToolCaller(Protocol):
@@ -52,14 +73,31 @@ def _extract_payload(call_result: Any) -> dict[str, Any]:
 class StreamableHTTPMCPCaller:
     """Connects to the standalone Synapse MCP server over Streamable HTTP."""
 
-    def __init__(self, server_url: str) -> None:
+    def __init__(self, server_url: str, *, auth_token: str | None = None) -> None:
         self._server_url = server_url
+        self._auth_token = (auth_token or "").strip() or None
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        transport_fn = getattr(streamable_http, "streamable_http_client", None) or getattr(
-            streamable_http, "streamablehttp_client"
+        headers = (
+            {"Authorization": f"Bearer {self._auth_token}"}
+            if self._auth_token
+            else None
         )
-        async with transport_fn(self._server_url) as streams:
+        if headers:
+            async with (
+                httpx2.AsyncClient(headers=headers, timeout=60.0) as http_client,
+                streamable_http.streamable_http_client(
+                    self._server_url,
+                    http_client=http_client,
+                ) as streams,
+            ):
+                read_stream, write_stream = streams[0], streams[1]
+                async with ClientSession(read_stream, write_stream) as session:
+                    await session.initialize()
+                    result = await session.call_tool(tool_name, arguments=arguments)
+                    return _extract_payload(result)
+
+        async with streamable_http.streamable_http_client(self._server_url) as streams:
             read_stream, write_stream = streams[0], streams[1]
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()
@@ -78,11 +116,13 @@ def _papers_from_payload(payload: dict[str, Any]) -> list[CandidateSource]:
             continue
         source_id = str(paper.get("source_id") or "").strip()
         title = str(paper.get("title") or "").strip()
-        url = str(paper.get("url") or paper.get("pdf_url") or "").strip()
+        raw_url = str(paper.get("url") or paper.get("pdf_url") or "").strip()
+        safe_url = _safe_http_url(raw_url)
+        safe_pdf_url = _safe_http_url(paper.get("pdf_url"))
         if not source_id or not title:
             continue
-        if not url:
-            url = f"https://synapse.local/{source_type}/{source_id}"
+        if not safe_url:
+            safe_url = f"https://synapse.local/{source_type}/{source_id}"
 
         candidates.append(
             CandidateSource(
@@ -92,8 +132,8 @@ def _papers_from_payload(payload: dict[str, Any]) -> list[CandidateSource]:
                 authors=[str(a) for a in (paper.get("authors") or []) if a],
                 published_year=paper.get("published_year"),
                 citation_count=paper.get("citation_count"),
-                url=url,
-                pdf_url=paper.get("pdf_url"),
+                url=safe_url,
+                pdf_url=safe_pdf_url,
                 abstract=paper.get("abstract"),
             )
         )
@@ -102,22 +142,22 @@ def _papers_from_payload(payload: dict[str, Any]) -> list[CandidateSource]:
 
 def _web_results_from_payload(payload: dict[str, Any]) -> list[CandidateSource]:
     candidates: list[CandidateSource] = []
-    for idx, item in enumerate(payload.get("results") or [], start=1):
+    for item in payload.get("results") or []:
         if not isinstance(item, dict):
             continue
-        url = str(item.get("url") or "").strip()
-        title = str(item.get("title") or url).strip()
-        if not url:
+        safe_url = _safe_http_url(str(item.get("url") or ""))
+        if not safe_url:
             continue
+        title = str(item.get("title") or safe_url).strip()
         candidates.append(
             CandidateSource(
-                external_id=f"web:{url[:240]}",
+                external_id=make_web_external_id(safe_url),
                 source_type="web",
                 title=title,
                 authors=[],
                 published_year=None,
                 citation_count=None,
-                url=url,
+                url=safe_url,
                 pdf_url=None,
                 abstract=str(item.get("snippet") or "") or None,
             )
@@ -165,7 +205,10 @@ class MCPResearchClient:
         caller: MCPToolCaller | None = None,
     ) -> None:
         self._settings = settings or get_settings()
-        self._caller = caller or StreamableHTTPMCPCaller(self._settings.mcp_server_url)
+        self._caller = caller or StreamableHTTPMCPCaller(
+            self._settings.mcp_server_url,
+            auth_token=self._settings.mcp_auth_token,
+        )
 
     async def _safe_call(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
         try:

@@ -39,6 +39,32 @@ class CandidateSource(BaseModel):
     pdf_url: str | None = None
     abstract: str | None = None
 
+    @field_validator("url")
+    @classmethod
+    def validate_http_url(cls, value: str) -> str:
+        from urllib.parse import urlparse
+
+        cleaned = value.strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("Source URL must use http:// or https:// scheme.")
+        return cleaned
+
+    @field_validator("pdf_url")
+    @classmethod
+    def validate_optional_pdf_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from urllib.parse import urlparse
+
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return None
+        return cleaned
+
 
 class CitationRef(BaseModel):
     """Exact citation pointer linking a claim back to a retrieved DocumentChunk."""

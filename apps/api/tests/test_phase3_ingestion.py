@@ -32,12 +32,16 @@ def test_chunk_structured_text_preserves_headings_and_splits_long_sections() -> 
     assert all(len(c.content) <= 400 for c in chunks)
 
 
+async def _allow_url(url: str) -> str:
+    return url
+
+
 @respx.mock
 async def test_pdf_ingestor_rejects_non_pdf_payload() -> None:
     url = "https://arxiv.org/pdf/2401.00001.pdf"
     respx.get(url).mock(return_value=httpx.Response(200, text="<html>Not a PDF</html>"))
 
-    ingestor = DoclingPDFIngestor()
+    ingestor = DoclingPDFIngestor(url_validator=_allow_url)
     with pytest.raises(PDFIngestionError, match="missing %PDF- header"):
         await ingestor.download_pdf_bytes(url)
 
@@ -47,9 +51,39 @@ async def test_pdf_ingestor_enforces_size_limit() -> None:
     url = "https://arxiv.org/pdf/huge.pdf"
     respx.get(url).mock(return_value=httpx.Response(200, content=b"%PDF-1.7\n" + b"A" * 2048))
 
-    ingestor = DoclingPDFIngestor(max_pdf_bytes=512)
+    ingestor = DoclingPDFIngestor(max_pdf_bytes=512, url_validator=_allow_url)
     with pytest.raises(PDFIngestionError, match="exceeds max allowed size"):
         await ingestor.download_pdf_bytes(url)
+
+
+@pytest.mark.parametrize(
+    "unsafe_url",
+    [
+        "file:///etc/passwd",
+        "http://127.0.0.1/secret.pdf",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/internal.pdf",
+        "ftp://arxiv.org/pdf/2401.00001.pdf",
+    ],
+)
+async def test_pdf_ingestor_blocks_ssrf_urls(unsafe_url: str) -> None:
+    ingestor = DoclingPDFIngestor()
+    with pytest.raises(PDFIngestionError):
+        await ingestor.download_pdf_bytes(unsafe_url)
+
+
+@respx.mock
+async def test_pdf_ingestor_blocks_redirect_to_loopback() -> None:
+    start_url = "https://93.184.216.34/paper.pdf"
+    respx.get(start_url).mock(
+        return_value=httpx.Response(
+            302,
+            headers={"Location": "http://127.0.0.1:8000/internal"},
+        )
+    )
+    ingestor = DoclingPDFIngestor()
+    with pytest.raises(PDFIngestionError, match="non-public|loopback|blocked|private"):
+        await ingestor.download_pdf_bytes(start_url)
 
 
 async def test_hash_embedding_service_produces_unit_768_vectors() -> None:
@@ -76,12 +110,19 @@ async def test_gemini_embedding_service_batches_and_normalizes() -> None:
             calls.append((list(contents), getattr(config, "task_type", "")))
             dim = getattr(config, "output_dimensionality", 768)
             return SimpleNamespace(
-                embeddings=[SimpleNamespace(values=[3.0, 4.0] + [0.0] * (dim - 2)) for _ in contents]
+                embeddings=[
+                    SimpleNamespace(values=[3.0, 4.0] + [0.0] * (dim - 2))
+                    for _ in contents
+                ]
             )
 
     fake_client = SimpleNamespace(aio=SimpleNamespace(models=FakeModels()))
     settings = Settings(app_env="test", gemini_api_key="test-key", embedding_dim=768)
-    service = GeminiEmbeddingService(settings=settings, batch_size=2, client=fake_client)  # type: ignore[arg-type]
+    service = GeminiEmbeddingService(
+        settings=settings,
+        batch_size=2,
+        client=fake_client,  # type: ignore[arg-type]
+    )
 
     vectors = await service.embed_documents(["a", "b", "c"])
     assert len(calls) == 2  # 3 docs with batch_size=2 -> 2 batches

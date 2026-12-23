@@ -1,7 +1,7 @@
 [project]
 name = "synapse-api"
-version = "2.0.0"
-description = "Synapse 2.0 FastAPI Gateway, ARQ Worker, and LangGraph Research Engine"
+version = "2.1.0"
+description = "Synapse v2.1 FastAPI Gateway, ARQ Worker, and LangGraph Research Engine"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

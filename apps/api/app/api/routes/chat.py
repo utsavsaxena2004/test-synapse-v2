@@ -4,13 +4,13 @@ import uuid
 from typing import Annotated, Any, Protocol
 
 import structlog
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.factory import PydanticAIAgentBundle
 from app.agents.schemas import CitationRef, DossierChatAnswer
-from app.api.routes.jobs import _enforce_job_owner
+from app.api.routes.jobs import _enforce_job_owner, _parse_session_id, get_redis_client
 from app.api.schemas import (
     ChatHistoryResponse,
     ChatMessageRequest,
@@ -20,9 +20,17 @@ from app.api.schemas import (
 from app.config import get_settings
 from app.db.models import JobChatMessage, JobStatus, ResearchJob
 from app.db.session import get_db
+from app.rag.embeddings import resolve_optional_embedder
 from app.rag.retriever import HybridRetriever
 from app.rag.schemas import HybridSearchQuery, HybridSearchResponse, RetrievedChunk
-from app.services.rate_limit import sanitize_session_id, validate_byok_headers
+from app.services.rate_limit import (
+    RateLimitUnavailableError,
+    check_and_increment_daily_quota,
+    enforce_dual_daily_quota,
+    extract_client_ip,
+    validate_byok_headers,
+)
+from app.worker import estimate_cost_usd
 
 logger = structlog.get_logger(__name__)
 
@@ -48,21 +56,29 @@ class ChatAgentLike(Protocol):
     ) -> tuple[DossierChatAnswer, int]: ...
 
 
-def get_chat_retriever() -> ChatRetrieverLike:
-    return HybridRetriever()
-
-
-def get_chat_agent(
+def get_optional_byok_creds(
     x_llm_key: Annotated[str | None, Header(alias="X-Synapse-LLM-Key")] = None,
     x_llm_provider: Annotated[str | None, Header(alias="X-Synapse-LLM-Provider")] = None,
-) -> ChatAgentLike:
+) -> tuple[str, str] | None:
     try:
-        byok_creds = validate_byok_headers(x_llm_key, x_llm_provider)
+        return validate_byok_headers(x_llm_key, x_llm_provider)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+
+
+def get_chat_retriever(
+    byok_creds: Annotated[tuple[str, str] | None, Depends(get_optional_byok_creds)],
+) -> ChatRetrieverLike:
+    embedder = resolve_optional_embedder(get_settings(), byok_override=byok_creds)
+    return HybridRetriever(embedder=embedder, disable_embeddings=(embedder is None))
+
+
+def get_chat_agent(
+    byok_creds: Annotated[tuple[str, str] | None, Depends(get_optional_byok_creds)],
+) -> ChatAgentLike:
     return PydanticAIAgentBundle(settings=get_settings(), byok_override=byok_creds)
 
 
@@ -107,6 +123,7 @@ def _to_chat_response(msg: JobChatMessage) -> ChatMessageResponse:
         role=msg.role,
         content=msg.content,
         citations=raw_citations,
+        grounded=bool(msg.grounded),
         created_at=msg.created_at,
     )
 
@@ -118,7 +135,7 @@ async def get_job_chat_history(
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> ChatHistoryResponse:
     """Return persisted follow-up Q&A history for a research job."""
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -145,13 +162,17 @@ async def get_job_chat_history(
 async def post_job_chat_message(
     job_id: uuid.UUID,
     payload: ChatMessageRequest,
+    request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     retriever: Annotated[ChatRetrieverLike, Depends(get_chat_retriever)],
     chat_agent: Annotated[ChatAgentLike, Depends(get_chat_agent)],
+    redis_client: Annotated[Any, Depends(get_redis_client)],
+    byok_creds: Annotated[tuple[str, str] | None, Depends(get_optional_byok_creds)],
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> ChatTurnResponse:
     """Answer a follow-up question strictly grounded in the job's approved pgvector chunks."""
-    session_id = sanitize_session_id(x_session_id)
+    settings = get_settings()
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -162,6 +183,49 @@ async def post_job_chat_message(
             status_code=status.HTTP_409_CONFLICT,
             detail="Dossier chat is only available after the research job completes.",
         )
+
+    client_ip = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
+    ip_scope = f"ip:{client_ip}"
+    session_scope = f"session:{session_id}" if session_id is not None else None
+    try:
+        if byok_creds is None:
+            chat_quota, _ = await enforce_dual_daily_quota(
+                redis_client,
+                ip_scope_id=ip_scope,
+                session_scope_id=session_scope,
+                daily_limit=settings.free_daily_chat_limit,
+                bucket="chat",
+            )
+            if not chat_quota.allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"Daily free dossier chat limit reached ({chat_quota.limit}/day). "
+                        "Add your own API key in Settings to continue asking questions."
+                    ),
+                    headers={"Retry-After": str(chat_quota.retry_after_seconds)},
+                )
+        else:
+            byok_chat_quota = await check_and_increment_daily_quota(
+                redis_client,
+                ip_scope,
+                settings.byok_daily_chat_limit,
+                bucket="byok_chat",
+            )
+            if not byok_chat_quota.allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"BYOK chat rate limit reached ({byok_chat_quota.limit}/day per IP). "
+                        "Please try again later."
+                    ),
+                    headers={"Retry-After": str(byok_chat_quota.retry_after_seconds)},
+                )
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiter is temporarily unavailable. Please retry shortly.",
+        ) from exc
 
     history_rows = list(
         (
@@ -200,24 +264,34 @@ async def post_job_chat_message(
         search_resp.chunks,
     )
     is_grounded = bool(answer_obj.grounded and verified_citations)
+    answer_text = answer_obj.answer
+    if answer_obj.citations and not verified_citations:
+        answer_text = (
+            "Warning: The cited passages in this answer could not be verified against "
+            "this dossier's approved sources, so this response is marked unverified.\n\n"
+            f"{answer_obj.answer}"
+        )
 
     user_msg = JobChatMessage(
         job_id=job_id,
         role="user",
         content=payload.question,
         citations_json=[],
+        grounded=True,
     )
     assistant_msg = JobChatMessage(
         job_id=job_id,
         role="assistant",
-        content=answer_obj.answer,
+        content=answer_text,
         citations_json=[c.model_dump(mode="json") for c in verified_citations],
+        grounded=is_grounded,
     )
     db.add(user_msg)
     db.add(assistant_msg)
 
     if tokens_used > 0:
         job.total_tokens = int(job.total_tokens or 0) + tokens_used
+        job.estimated_cost_usd = estimate_cost_usd(job.total_tokens)
 
     await db.commit()
     await db.refresh(user_msg)

@@ -177,6 +177,67 @@ def _parse_pdf_file_sync(
     return parsed
 
 
+MAX_PDF_REDIRECTS = 3
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+async def validate_safe_pdf_url(url: str) -> str:
+    """Validate that url is http/https and resolves strictly to global (non-internal) IPs."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"}:
+        raise PDFIngestionError(
+            f"Blocked disallowed URL scheme '{parsed.scheme or 'none'}'; only http/https allowed."
+        )
+    hostname = parsed.hostname
+    if not hostname:
+        raise PDFIngestionError("PDF URL is missing a valid hostname.")
+
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+    # Check literal IPs directly before DNS resolution
+    try:
+        literal_ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        literal_ip = None
+
+    if literal_ip is not None:
+        if not literal_ip.is_global:
+            raise PDFIngestionError(
+                f"Blocked non-public IP address '{literal_ip}' in PDF download URL."
+            )
+        return url.strip()
+
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(
+            hostname,
+            port,
+            type=socket.SOCK_STREAM,
+        )
+    except socket.gaierror as exc:
+        raise PDFIngestionError(f"Could not resolve hostname '{hostname}': {exc}") from exc
+
+    if not infos:
+        raise PDFIngestionError(f"Hostname '{hostname}' did not resolve to any IP address.")
+
+    for info in infos:
+        sockaddr = info[4]
+        ip_str = sockaddr[0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError as exc:
+            raise PDFIngestionError(f"Invalid resolved IP address '{ip_str}'.") from exc
+        if not ip_obj.is_global:
+            raise PDFIngestionError(
+                f"Blocked PDF URL resolving to non-public IP '{ip_obj}' ({hostname})."
+            )
+
+    return url.strip()
+
+
 class DoclingPDFIngestor:
     """Downloads scientific PDFs safely and parses them with layout-aware Docling chunking."""
 
@@ -187,47 +248,73 @@ class DoclingPDFIngestor:
         download_timeout_seconds: float = 45.0,
         max_tokens: int = 512,
         http_client: httpx.AsyncClient | None = None,
+        url_validator: Any | None = None,
     ) -> None:
         self._max_pdf_bytes = max_pdf_bytes
         self._timeout = download_timeout_seconds
         self._max_tokens = max_tokens
         self._external_client = http_client
+        self._url_validator = url_validator or validate_safe_pdf_url
 
     async def download_pdf_bytes(self, pdf_url: str) -> bytes:
+        from urllib.parse import urljoin
+
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(
             timeout=httpx.Timeout(self._timeout),
-            follow_redirects=True,
-            headers={"User-Agent": "Synapse-Research-Ingestor/2.0"},
+            follow_redirects=False,
+            headers={"User-Agent": "Synapse-Research-Ingestor/2.1"},
         )
+        current_url = pdf_url
         try:
-            async with client.stream("GET", pdf_url) as response:
-                response.raise_for_status()
-                chunks: list[bytes] = []
-                total = 0
-                async for part in response.aiter_bytes():
-                    total += len(part)
-                    if total > self._max_pdf_bytes:
-                        raise PDFIngestionError(
-                            f"PDF exceeds max allowed size of {self._max_pdf_bytes} bytes"
-                        )
-                    chunks.append(part)
-                data = b"".join(chunks)
+            for _hop in range(MAX_PDF_REDIRECTS + 1):
+                current_url = await self._url_validator(current_url)
+                async with client.stream(
+                    "GET",
+                    current_url,
+                    follow_redirects=False,
+                ) as response:
+                    if response.status_code in _REDIRECT_STATUSES:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise PDFIngestionError(
+                                f"Redirect response missing Location header from {current_url}"
+                            )
+                        current_url = urljoin(current_url, location)
+                        continue
+
+                    response.raise_for_status()
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for part in response.aiter_bytes():
+                        total += len(part)
+                        if total > self._max_pdf_bytes:
+                            raise PDFIngestionError(
+                                f"PDF exceeds max allowed size of {self._max_pdf_bytes} bytes"
+                            )
+                        chunks.append(part)
+                    data = b"".join(chunks)
+                    break
+            else:
+                raise PDFIngestionError(
+                    f"PDF download exceeded max redirect hops ({MAX_PDF_REDIRECTS})."
+                )
         except httpx.HTTPError as exc:
-            raise PDFIngestionError(f"Failed to download PDF from {pdf_url}: {exc}") from exc
+            raise PDFIngestionError(f"Failed to download PDF from {current_url}: {exc}") from exc
         finally:
             if owns_client:
                 await client.aclose()
 
         if not data.lstrip()[:5].startswith(b"%PDF-"):
             raise PDFIngestionError(
-                f"Downloaded payload from {pdf_url} is not a valid PDF (missing %PDF- header)"
+                f"Downloaded payload from {current_url} is not a valid PDF (missing %PDF- header)"
             )
         return data
 
     async def parse_pdf_path(self, pdf_path: str | Path) -> list[ParsedChunk]:
         path = Path(pdf_path)
-        if not path.is_file():
+        is_file = await asyncio.to_thread(path.is_file)
+        if not is_file:
             raise PDFIngestionError(f"PDF file not found: {path}")
         return await asyncio.to_thread(_parse_pdf_file_sync, path, max_tokens=self._max_tokens)
 
@@ -235,14 +322,17 @@ class DoclingPDFIngestor:
         if not pdf_bytes.lstrip()[:5].startswith(b"%PDF-"):
             raise PDFIngestionError("Input bytes are not a valid PDF (missing %PDF- header)")
 
-        fd, tmp_name = tempfile.mkstemp(suffix=".pdf", prefix="synapse_")
-        tmp_path = Path(tmp_name)
-        try:
+        def _write_temp() -> Path:
+            fd, tmp_name = tempfile.mkstemp(suffix=".pdf", prefix="synapse_")
             with os.fdopen(fd, "wb") as handle:
                 handle.write(pdf_bytes)
+            return Path(tmp_name)
+
+        tmp_path = await asyncio.to_thread(_write_temp)
+        try:
             return await self.parse_pdf_path(tmp_path)
         finally:
-            tmp_path.unlink(missing_ok=True)
+            await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
 
     async def ingest_url(self, pdf_url: str) -> list[ParsedChunk]:
         logger.info("pdf_download_started", pdf_url=pdf_url)

@@ -10,6 +10,7 @@ import {
   formatScore,
   formatUsd,
   pickInitialJobId,
+  safeHttpUrl,
   summarizeStreamEvent,
 } from "../formatters";
 
@@ -137,5 +138,15 @@ describe("Phase 6 Part 2 - Workbench Formatters & Pipeline State", () => {
     assert.equal(retry.critic_pass_threshold, 7.5);
     assert.equal(retry.enable_hitl_review, true);
     assert.equal(retry.allow_pdf_ingestion, false);
+  });
+
+  it("validates external href URLs strictly to http and https protocols", () => {
+    assert.equal(safeHttpUrl("https://arxiv.org/abs/2601.00001"), "https://arxiv.org/abs/2601.00001");
+    assert.equal(safeHttpUrl("http://example.com/paper"), "http://example.com/paper");
+    assert.equal(safeHttpUrl("javascript:alert(1)"), null);
+    assert.equal(safeHttpUrl("data:text/html,<script>alert(1)</script>"), null);
+    assert.equal(safeHttpUrl("vbscript:msgbox(1)"), null);
+    assert.equal(safeHttpUrl("not a url"), null);
+    assert.equal(safeHttpUrl(null), null);
   });
 });

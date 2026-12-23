@@ -1,10 +1,11 @@
 "use client";
 
 import { KeyRound, ShieldCheck, Trash2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   type ByokConfig,
+  type ByokPersistence,
   type ByokProvider,
   getByokConfig,
   saveByokConfig,
@@ -25,7 +26,7 @@ const PROVIDER_META: Record<
   google: {
     label: "Google Gemini",
     placeholder: "AIza...",
-    hint: "Uses Gemini fast & reasoning tiers directly with your key.",
+    hint: "Uses Gemini fast & reasoning tiers directly (and your key for dense embeddings).",
   },
   openai: {
     label: "OpenAI",
@@ -47,26 +48,45 @@ export function ByokSettingsModal({
 }: ByokSettingsModalProps) {
   const [provider, setProvider] = useState<ByokProvider>("google");
   const [apiKey, setApiKey] = useState("");
+  const [persistence, setPersistence] = useState<ByokPersistence>("session");
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Load saved config strictly when opening so parent re-renders never wipe typed keys.
   useEffect(() => {
     if (!open) return;
     const existing = getByokConfig();
     if (existing) {
       setProvider(existing.provider);
       setApiKey(existing.apiKey);
+      setPersistence(existing.persistence ?? "session");
     } else {
       setProvider("google");
       setApiKey("");
+      setPersistence("session");
     }
     setSavedNotice(false);
+  }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -74,18 +94,23 @@ export function ByokSettingsModal({
     e.preventDefault();
     const cleaned = apiKey.trim();
     if (cleaned.length < 8) return;
-    const next: ByokConfig = { provider, apiKey: cleaned };
+    const next: ByokConfig = { provider, apiKey: cleaned, persistence };
     saveByokConfig(next);
     onChange(next);
     setSavedNotice(true);
-    setTimeout(() => {
-      onClose();
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      onCloseRef.current();
     }, 500);
   }
 
   function handleClear() {
     saveByokConfig(null);
     setApiKey("");
+    setPersistence("session");
     onChange(null);
     setSavedNotice(false);
   }
@@ -150,10 +175,11 @@ export function ByokSettingsModal({
           <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] p-3 text-xs leading-relaxed text-emerald-200/90">
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
             <span>
-              <strong>Zero-Storage Privacy:</strong> Your key stays exclusively in
-              this browser&apos;s <code className="font-mono">localStorage</code>,
-              passes over a short-TTL ephemeral Redis handoff, and is{" "}
-              <strong>never</strong> written to PostgreSQL or logs.
+              <strong>Zero-Storage Privacy:</strong> Keys stay only in this browser
+              (<code className="font-mono">sessionStorage</code> by default). Research
+              jobs and HITL resumes stage the key briefly in short-TTL, delete-on-read
+              Redis; dossier chat sends it directly in the HTTPS request header. Keys
+              are <strong>never</strong> written to PostgreSQL or logs.
             </span>
           </div>
 
@@ -198,6 +224,18 @@ export function ByokSettingsModal({
               />
             </div>
 
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-300">
+              <input
+                type="checkbox"
+                checked={persistence === "local"}
+                onChange={(e) =>
+                  setPersistence(e.target.checked ? "local" : "session")
+                }
+                className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
+              />
+              <span>Remember across browser restarts (uses localStorage)</span>
+            </label>
+
             <div className="flex items-center justify-between gap-2 pt-1">
               <button
                 type="button"
@@ -213,7 +251,7 @@ export function ByokSettingsModal({
                 disabled={apiKey.trim().length < 8}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {savedNotice ? "Saved!" : "Save Key Locally"}
+                {savedNotice ? "Saved!" : "Save Key"}
               </button>
             </div>
           </form>

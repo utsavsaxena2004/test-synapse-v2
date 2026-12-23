@@ -38,11 +38,7 @@ export function LiveEventTimeline({
 }: LiveEventTimelineProps) {
   const stages = computePipelineStages(jobStatus, events);
   const feedRef = useRef<HTMLDivElement | null>(null);
-  const [telemetryOpen, setTelemetryOpen] = useState(jobStatus !== "completed");
-
-  useEffect(() => {
-    setTelemetryOpen(jobStatus !== "completed");
-  }, [jobStatus]);
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
 
   useEffect(() => {
     const el = feedRef.current;
@@ -136,14 +132,17 @@ export function LiveEventTimeline({
               {events.length} events
             </span>
           </span>
-          <span className="flex items-center gap-2 font-mono text-[10px] text-slate-500">
-            <span>SSE: {connectionState}</span>
-            {lastEventId && <span className="hidden sm:inline">cursor: {lastEventId}</span>}
+          <span className="text-[11px] text-slate-500">
+            {telemetryOpen ? "Hide details" : "Show details"}
           </span>
         </button>
 
         {telemetryOpen && (
-          <div className="mt-2.5">
+          <div className="mt-2.5 space-y-2">
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[10px] text-slate-500">
+              <span>SSE: {connectionState}</span>
+              {lastEventId && <span>cursor: {lastEventId}</span>}
+            </div>
             {events.length === 0 ? (
               <p className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-400">
                 Waiting for worker telemetry events...

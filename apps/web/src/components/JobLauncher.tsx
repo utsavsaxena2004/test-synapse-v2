@@ -24,7 +24,7 @@ interface JobLauncherProps {
   submitError: string | null;
   draftInput: CreateJobInput | null;
   draftVersion: number;
-  onCreateJob: (input: CreateJobInput) => Promise<void>;
+  onCreateJob: (input: CreateJobInput) => Promise<boolean>;
   onSelectJob: (jobId: string) => void;
   onRefreshJobs: () => Promise<void>;
 }
@@ -76,7 +76,7 @@ export function JobLauncher({
     const cleaned = topic.trim();
     if (cleaned.length < 3 || submitting) return;
 
-    await onCreateJob({
+    const ok = await onCreateJob({
       topic: cleaned,
       max_loops: maxLoops,
       max_papers_per_run: maxPapers,
@@ -84,7 +84,9 @@ export function JobLauncher({
       enable_hitl_review: enableHitl,
       allow_pdf_ingestion: allowPdf,
     });
-    setTopic("");
+    if (ok) {
+      setTopic("");
+    }
   }
 
   const visibleJobs = hideFailed
@@ -241,7 +243,7 @@ export function JobLauncher({
             className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Play className="h-4 w-4 fill-current" />
-            {submitting ? "Enqueueing Job..." : "Launch Research"}
+            {submitting ? "Enqueuing Job..." : "Launch Research"}
           </button>
         </form>
       </section>

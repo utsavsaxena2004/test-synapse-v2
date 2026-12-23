@@ -8,7 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import DocumentChunk, Source
-from app.rag.embeddings import EmbeddingProvider, get_embedding_service
+from app.rag.embeddings import EmbeddingProvider, resolve_optional_embedder
 from app.rag.ingestion import DoclingPDFIngestor, PDFIngestionError, chunk_structured_text
 from app.rag.schemas import IngestionResult, ParsedChunk
 
@@ -23,13 +23,17 @@ class ChunkStore:
         *,
         embedder: EmbeddingProvider | None = None,
         pdf_ingestor: DoclingPDFIngestor | None = None,
+        disable_embeddings: bool = False,
     ) -> None:
         self._embedder = embedder
+        self._disable_embeddings = disable_embeddings
         self._pdf_ingestor = pdf_ingestor or DoclingPDFIngestor()
 
-    def _get_embedder(self) -> EmbeddingProvider:
+    def _get_embedder(self) -> EmbeddingProvider | None:
+        if self._disable_embeddings:
+            return None
         if self._embedder is None:
-            self._embedder = get_embedding_service()
+            self._embedder = resolve_optional_embedder()
         return self._embedder
 
     async def replace_source_chunks(
@@ -40,7 +44,7 @@ class ChunkStore:
         source_id: uuid.UUID,
         chunks: list[ParsedChunk],
     ) -> int:
-        """Delete prior chunks for (job_id, source_id), embed new chunks, and bulk insert."""
+        """Delete prior chunks for (job_id, source_id), embed when configured, and bulk insert."""
         await session.execute(
             delete(DocumentChunk).where(
                 DocumentChunk.job_id == job_id,
@@ -53,11 +57,22 @@ class ChunkStore:
             return 0
 
         embedder = self._get_embedder()
-        texts = [
-            f"{chunk.section_title}\n{chunk.content}".strip() if chunk.section_title else chunk.content
-            for chunk in chunks
-        ]
-        vectors = await embedder.embed_documents(texts)
+        if embedder is not None:
+            texts = [
+                f"{chunk.section_title}\n{chunk.content}".strip()
+                if chunk.section_title
+                else chunk.content
+                for chunk in chunks
+            ]
+            vectors: list[list[float] | None] = list(await embedder.embed_documents(texts))
+        else:
+            logger.warning(
+                "embedding_key_missing_storing_lexical_only_chunks",
+                job_id=str(job_id),
+                source_id=str(source_id),
+                chunk_count=len(chunks),
+            )
+            vectors = [None] * len(chunks)
 
         rows = [
             DocumentChunk(
@@ -79,7 +94,7 @@ class ChunkStore:
         session: AsyncSession,
         source: Source,
         *,
-        allow_pdf: bool = True,
+        allow_pdf: bool = False,
     ) -> IngestionResult:
         """Ingest a Source via Docling PDF parsing with automatic abstract fallback."""
         started = time.perf_counter()
@@ -132,7 +147,7 @@ class ChunkStore:
         job_id: uuid.UUID,
         *,
         approved_only: bool = True,
-        allow_pdf: bool = True,
+        allow_pdf: bool = False,
     ) -> list[IngestionResult]:
         """Ingest all sources belonging to a ResearchJob."""
         stmt = select(Source).where(Source.job_id == job_id)

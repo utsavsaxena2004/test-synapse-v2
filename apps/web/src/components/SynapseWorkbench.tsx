@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ByokSettingsModal } from "@/components/ByokSettingsModal";
 import { HitlApprovalPanel } from "@/components/HitlApprovalPanel";
@@ -65,6 +65,7 @@ export function SynapseWorkbench() {
   const [selectedJob, setSelectedJob] = useState<JobDetail | null>(null);
   const [seedEvents, setSeedEvents] = useState<StreamEvent[]>([]);
   const [seedLastEventId, setSeedLastEventId] = useState<string | null>(null);
+  const [selectError, setSelectError] = useState<string | null>(null);
 
   const [draftInput, setDraftInput] = useState<CreateJobInput | null>(null);
   const [draftVersion, setDraftVersion] = useState(0);
@@ -79,7 +80,12 @@ export function SynapseWorkbench() {
   const [byokConfig, setByokConfig] = useState<ByokConfig | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  const selectReqSeqRef = useRef(0);
   const isSelectedSample = isSampleJobId(selectedJobId);
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
 
   const refreshQuota = useCallback(async () => {
     try {
@@ -106,15 +112,17 @@ export function SynapseWorkbench() {
     if (isSampleJobId(jobId)) return;
     try {
       const detail = await getJob(jobId);
-      setSelectedJob(detail);
+      setSelectedJob((prev) => (prev && prev.id === jobId ? detail : prev));
     } catch (err) {
       console.error("Failed to fetch job detail:", err);
     }
   }, []);
 
   const selectJob = useCallback(async (jobId: string) => {
+    const reqSeq = ++selectReqSeqRef.current;
     setSelectedJobId(jobId);
     setApproveError(null);
+    setSelectError(null);
     if (isSampleJobId(jobId)) {
       const match = EXAMPLE_DOSSIERS.find((d) => d.job.id === jobId);
       if (match) {
@@ -130,13 +138,24 @@ export function SynapseWorkbench() {
         getJob(jobId),
         listJobEvents(jobId, { limit: 500 }),
       ]);
+      if (selectReqSeqRef.current !== reqSeq) return;
       setSelectedJob(detail);
       setSeedEvents(evRes.events);
       setSeedLastEventId(
         evRes.events.length > 0 ? evRes.events[evRes.events.length - 1].id : null,
       );
     } catch (err) {
-      console.error("Failed to hydrate selected job:", err);
+      if (selectReqSeqRef.current !== reqSeq) return;
+      setSelectedJob(null);
+      setSeedEvents([]);
+      setSeedLastEventId(null);
+      setSelectError(
+        err instanceof SynapseApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : "Could not load the selected research job.",
+      );
     }
   }, []);
 
@@ -188,31 +207,37 @@ export function SynapseWorkbench() {
       onEvent: handleStreamEvent,
     });
 
-  async function handleCreateJob(input: CreateJobInput) {
+  async function handleCreateJob(input: CreateJobInput): Promise<boolean> {
     setSubmittingJob(true);
     setSubmitError(null);
     try {
       const created = await createJob(input);
       await Promise.all([refreshJobs(), refreshQuota()]);
       await selectJob(created.id);
+      return true;
     } catch (err) {
       const message =
         err instanceof SynapseApiError
-          ? err.detail
+          ? err.retryAfter
+            ? `${err.detail} (Retry in ~${err.retryAfter}s.)`
+            : err.detail
           : err instanceof Error
             ? err.message
             : "Could not create research job.";
       setSubmitError(message);
+      return false;
     } finally {
       setSubmittingJob(false);
     }
   }
 
   function handleNewMission() {
+    selectReqSeqRef.current += 1;
     setSelectedJobId(null);
     setSelectedJob(null);
     setSeedEvents([]);
     setSeedLastEventId(null);
+    setSelectError(null);
     setApproveError(null);
     setSubmitError(null);
   }
@@ -345,6 +370,12 @@ export function SynapseWorkbench() {
         </aside>
 
         <section className="flex min-w-0 flex-col gap-5">
+          {selectError && (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
+              <strong className="font-semibold">Could not load research job:</strong>{" "}
+              {selectError}
+            </div>
+          )}
           {!selectedJob ? (
             <div className="space-y-6">
               {/* Hero Card */}
@@ -551,7 +582,7 @@ export function SynapseWorkbench() {
       <ByokSettingsModal
         open={settingsOpen}
         quota={quota}
-        onClose={() => setSettingsOpen(false)}
+        onClose={handleCloseSettings}
         onChange={(next) => {
           setByokConfig(next);
           void refreshQuota();

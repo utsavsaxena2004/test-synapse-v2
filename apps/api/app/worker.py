@@ -4,18 +4,20 @@ import os
 import uuid
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import redis.asyncio as redis
 import structlog
 from arq.connections import RedisSettings
+from dotenv import dotenv_values
 from langgraph.checkpoint.memory import MemorySaver
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.factory import PydanticAIAgentBundle
 from app.agents.schemas import CandidateSource, FinalResearchReport, ResearchPlan
-from app.config import Settings, get_settings
+from app.config import ROOT_ENV_FILE, Settings, get_settings
 from app.db.models import JobStatus, ResearchJob, Source
 from app.db.session import close_db, get_engine, get_session_factory
 from app.graph.state import ResearchGraphState
@@ -24,7 +26,8 @@ from app.graph.workflow import (
     ResearchWorkflowDeps,
     build_research_workflow,
 )
-from app.logging_config import configure_logging
+from app.logging_config import configure_logging, redact_secrets
+from app.rag.embeddings import resolve_optional_embedder
 from app.rag.retriever import HybridRetriever
 from app.rag.store import ChunkStore
 from app.services.event_bus import JobEventBus
@@ -47,9 +50,17 @@ def estimate_cost_usd(total_tokens: int) -> Decimal:
 
 
 def _default_redis_settings() -> RedisSettings:
-    """Parse REDIS_URL without triggering full Settings validation at import time."""
-    dsn = os.getenv("REDIS_URL", "redis://localhost:6379/0")
-    return RedisSettings.from_dsn(dsn)
+    """Parse REDIS_URL from env or .env without triggering full Settings validation at import."""
+    dsn = (os.getenv("REDIS_URL") or "").strip()
+    if not dsn:
+        for env_path in (ROOT_ENV_FILE, Path(".env")):
+            if env_path.is_file():
+                values = dotenv_values(env_path)
+                raw = values.get("REDIS_URL")
+                if raw and raw.strip():
+                    dsn = raw.strip()
+                    break
+    return RedisSettings.from_dsn(dsn or "redis://localhost:6379/0")
 
 
 def build_production_workflow(
@@ -62,13 +73,15 @@ def build_production_workflow(
     byok_override: tuple[str, str] | None = None,
 ) -> Any:
     """Construct the production LangGraph workflow wired to DB, MCP, RAG, and EventBus."""
+    embedder = resolve_optional_embedder(settings, byok_override=byok_override)
+    disable_embeddings = embedder is None
     deps = ResearchWorkflowDeps(
         agents=PydanticAIAgentBundle(settings=settings, byok_override=byok_override),
         mcp_client=MCPResearchClient(settings=settings),
         settings=settings,
         session_factory=session_factory,
-        chunk_store=ChunkStore(),
-        retriever=HybridRetriever(),
+        chunk_store=ChunkStore(embedder=embedder, disable_embeddings=disable_embeddings),
+        retriever=HybridRetriever(embedder=embedder, disable_embeddings=disable_embeddings),
         event_callback=event_callback,
     )
     return build_research_workflow(
@@ -170,8 +183,10 @@ async def _persist_failure(
     event_bus: JobEventBus,
     job_uuid: uuid.UUID,
     exc: Exception,
+    *,
+    extra_secrets: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    error_text = str(exc)[:2000]
+    error_text = redact_secrets(str(exc), extra_secrets=extra_secrets)[:2000]
     async with session_factory() as session:
         job = await session.get(ResearchJob, job_uuid)
         if job is not None:
@@ -288,8 +303,11 @@ async def run_research_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
         },
     )
 
+    extra_secrets: tuple[str, ...] = ()
     try:
         byok_override = await consume_ephemeral_byok_key(ctx.get("event_redis"), job_uuid)
+        if byok_override is not None:
+            extra_secrets = (byok_override[1],)
         wf_kwargs: dict[str, Any] = {
             "settings": settings,
             "session_factory": session_factory,
@@ -389,8 +407,19 @@ async def run_research_job(ctx: dict[str, Any], job_id: str) -> dict[str, Any]:
             "loop_count": loop_count,
         }
     except Exception as exc:
-        logger.exception("research_job_failed", job_id=job_id)
-        return await _persist_failure(session_factory, event_bus, job_uuid, exc)
+        logger.error(
+            "research_job_failed",
+            job_id=job_id,
+            error_type=type(exc).__name__,
+            error=redact_secrets(str(exc), extra_secrets=extra_secrets)[:500],
+        )
+        return await _persist_failure(
+            session_factory,
+            event_bus,
+            job_uuid,
+            exc,
+            extra_secrets=extra_secrets,
+        )
 
 
 async def resume_research_job(
@@ -454,9 +483,12 @@ async def resume_research_job(
         },
     )
 
+    extra_secrets: tuple[str, ...] = ()
     try:
         # Compile with enable_hitl_review=False so Critic loops run without pausing again
         byok_override = await consume_ephemeral_byok_key(ctx.get("event_redis"), job_uuid)
+        if byok_override is not None:
+            extra_secrets = (byok_override[1],)
         wf_kwargs: dict[str, Any] = {
             "settings": settings,
             "session_factory": session_factory,
@@ -518,8 +550,19 @@ async def resume_research_job(
             "loop_count": loop_count,
         }
     except Exception as exc:
-        logger.exception("resume_research_job_failed", job_id=job_id)
-        return await _persist_failure(session_factory, event_bus, job_uuid, exc)
+        logger.error(
+            "resume_research_job_failed",
+            job_id=job_id,
+            error_type=type(exc).__name__,
+            error=redact_secrets(str(exc), extra_secrets=extra_secrets)[:500],
+        )
+        return await _persist_failure(
+            session_factory,
+            event_bus,
+            job_uuid,
+            exc,
+            extra_secrets=extra_secrets,
+        )
 
 
 class WorkerSettings:

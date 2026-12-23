@@ -134,6 +134,7 @@ class ChatMessageResponse(BaseModel):
     role: str
     content: str
     citations: list[dict[str, Any]] = Field(default_factory=list)
+    grounded: bool = True
     created_at: datetime
 
 

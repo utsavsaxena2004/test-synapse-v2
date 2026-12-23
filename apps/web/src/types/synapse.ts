@@ -190,6 +190,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   citations: CitationRef[];
+  grounded?: boolean;
   created_at: string;
 }
 

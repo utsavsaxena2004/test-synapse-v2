@@ -128,10 +128,12 @@ export interface UseJobStreamResult {
   reset: () => void;
 }
 
+const EMPTY_EVENTS: StreamEvent[] = [];
+
 export function useJobStream({
   jobId,
   enabled = true,
-  initialEvents = [],
+  initialEvents = EMPTY_EVENTS,
   initialLastEventId = null,
   baseUrl,
   reconnectDelayMs = 1000,
@@ -146,19 +148,38 @@ export function useJobStream({
   const [attemptCounter, setAttemptCounter] = useState<number>(0);
 
   const seenIdsRef = useRef<Set<string>>(new Set(initialEvents.map((e) => e.id)));
+  const lastJobIdRef = useRef<string | null>(jobId);
   const lastEventIdRef = useRef<string | null>(initialLastEventId);
   const onEventRef = useRef<typeof onEvent>(onEvent);
   onEventRef.current = onEvent;
 
   useEffect(() => {
-    seenIdsRef.current = new Set(initialEvents.map((e) => e.id));
-    setEvents(initialEvents);
-  }, [jobId, initialEvents]);
+    if (lastJobIdRef.current !== jobId) {
+      lastJobIdRef.current = jobId;
+      seenIdsRef.current = new Set(initialEvents.map((e) => e.id));
+      setEvents(initialEvents);
+      lastEventIdRef.current = initialLastEventId;
+      setLastEventId(initialLastEventId);
+      return;
+    }
 
-  useEffect(() => {
-    lastEventIdRef.current = initialLastEventId;
-    setLastEventId(initialLastEventId);
-  }, [jobId, initialLastEventId]);
+    const unseen = initialEvents.filter((e) => !seenIdsRef.current.has(e.id));
+    if (unseen.length > 0) {
+      for (const ev of unseen) {
+        seenIdsRef.current.add(ev.id);
+      }
+      setEvents((prev) => {
+        const merged = [...unseen, ...prev];
+        const deduped = new Map<string, StreamEvent>();
+        for (const ev of merged) deduped.set(ev.id, ev);
+        return Array.from(deduped.values());
+      });
+    }
+    if (initialLastEventId && !lastEventIdRef.current) {
+      lastEventIdRef.current = initialLastEventId;
+      setLastEventId(initialLastEventId);
+    }
+  }, [jobId, initialEvents, initialLastEventId]);
 
   const reconnect = useCallback(() => {
     setError(null);
@@ -238,6 +259,15 @@ export function useJobStream({
           });
 
           if (!response.ok) {
+            const isNonRetryable4xx =
+              response.status >= 400 &&
+              response.status < 500 &&
+              response.status !== 429;
+            if (isNonRetryable4xx) {
+              setError(`SSE stream failed with HTTP ${response.status}`);
+              setConnectionState("failed");
+              return;
+            }
             throw new Error(`SSE stream failed with HTTP ${response.status}`);
           }
           if (!response.body) {

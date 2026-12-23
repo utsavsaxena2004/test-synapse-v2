@@ -24,13 +24,28 @@ export function pickInitialJobId(jobs: JobSummary[]): string | null {
   return ACTIVE_JOB_STATUSES.has(latest.status) ? latest.id : null;
 }
 
+export function safeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildRetryJobInput(job: JobSummary): CreateJobInput {
   const cfg = job.config ?? {};
   return {
     topic: job.topic,
-    max_loops: typeof cfg.max_loops === "number" ? cfg.max_loops : 2,
+    max_loops: typeof cfg.max_loops === "number" ? cfg.max_loops : 1,
     max_papers_per_run:
-      typeof cfg.max_papers_per_run === "number" ? cfg.max_papers_per_run : 8,
+      typeof cfg.max_papers_per_run === "number" ? cfg.max_papers_per_run : 4,
     critic_pass_threshold:
       typeof cfg.critic_pass_threshold === "number"
         ? cfg.critic_pass_threshold

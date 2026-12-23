@@ -6,7 +6,7 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# Resolves to E:\Festival\synapse-v2\.env
+# Resolves to <repo_root>/.env
 ROOT_ENV_FILE = Path(__file__).resolve().parents[4] / ".env"
 
 
@@ -20,8 +20,9 @@ class MCPSettings(BaseSettings):
         case_sensitive=False,
     )
 
-    # Server metadata
+    # Server metadata & optional HTTP bearer authentication
     mcp_server_name: str = "synapse-research-tools"
+    mcp_auth_token: str | None = None
     log_level: str = "INFO"
 
     # Redis caching

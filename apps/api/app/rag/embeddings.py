@@ -42,11 +42,13 @@ class GeminiEmbeddingService:
         self,
         settings: Settings | None = None,
         *,
+        api_key: str | None = None,
         batch_size: int = 32,
         max_retries: int = 3,
         client: genai.Client | None = None,
     ) -> None:
         self._settings = settings or get_settings()
+        self._api_key = (api_key or "").strip() or None
         self._batch_size = batch_size
         self._max_retries = max_retries
         self._client = client
@@ -57,9 +59,10 @@ class GeminiEmbeddingService:
 
     def _get_client(self) -> genai.Client:
         if self._client is None:
-            if not self._settings.gemini_api_key:
+            effective_key = self._api_key or self._settings.gemini_api_key
+            if not effective_key:
                 raise RuntimeError("GEMINI_API_KEY is required for GeminiEmbeddingService")
-            self._client = genai.Client(api_key=self._settings.gemini_api_key)
+            self._client = genai.Client(api_key=effective_key)
         return self._client
 
     async def _embed_batch(
@@ -152,6 +155,20 @@ class HashEmbeddingService:
 
 
 _embedding_service: EmbeddingProvider | None = None
+
+
+def resolve_optional_embedder(
+    settings: Settings | None = None,
+    *,
+    byok_override: tuple[str, str] | None = None,
+) -> EmbeddingProvider | None:
+    """Return a per-job Gemini embedder when a Google key exists, else None (lexical-only mode)."""
+    cfg = settings or get_settings()
+    if byok_override is not None and byok_override[0] == "google":
+        return GeminiEmbeddingService(settings=cfg, api_key=byok_override[1])
+    if (cfg.gemini_api_key or "").strip():
+        return GeminiEmbeddingService(settings=cfg)
+    return None
 
 
 def get_embedding_service() -> EmbeddingProvider:

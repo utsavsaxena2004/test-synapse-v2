@@ -206,7 +206,7 @@ def build_research_workflow(
         topic = state["topic"]
         sources = list(state.get("candidate_sources") or [])
         approved_override = state.get("approved_external_ids")
-        allow_pdf = state.get("allow_pdf_ingestion", True)
+        allow_pdf = state.get("allow_pdf_ingestion", False)
 
         if approved_override is not None:
             approved_set = set(approved_override)
@@ -328,7 +328,7 @@ def build_research_workflow(
             threshold=threshold,
         )
 
-        # Deterministic guardrail: LLM Critic cannot pass a run with failed citations or sub-threshold score
+        # Deterministic guardrail: LLM Critic cannot pass failed citations or sub-threshold score
         enforced_pass = (
             verdict.passed
             and citation_report.passed
@@ -482,7 +482,7 @@ def create_default_workflow(
     session_factory: async_sessionmaker[AsyncSession] | None = None,
     enable_hitl_review: bool = False,
 ) -> Any:
-    """Build the production Synapse 2.0 workflow with PydanticAI agents, MCP client, and Hybrid RAG."""
+    """Build the production Synapse v2.1 workflow with PydanticAI, MCP client, and Hybrid RAG."""
     cfg = settings or get_settings()
     deps = ResearchWorkflowDeps(
         agents=PydanticAIAgentBundle(settings=cfg),

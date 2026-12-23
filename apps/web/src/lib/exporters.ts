@@ -17,14 +17,35 @@ const STOP_WORDS = new Set([
   "from",
 ]);
 
+const BIBTEX_ESCAPE_MAP: Record<string, string> = {
+  "\\": "\\textbackslash{}",
+  "{": "\\{",
+  "}": "\\}",
+  "&": "\\&",
+  "%": "\\%",
+  "_": "\\_",
+  "#": "\\#",
+  "$": "\\$",
+  "^": "\\^{}",
+  "~": "\\~{}",
+};
+
 export function escapeBibTeX(value: string): string {
-  return value
-    .replace(/\\/g, "\\textbackslash{}")
-    .replace(/&/g, "\\&")
-    .replace(/%/g, "\\%")
-    .replace(/_/g, "\\_")
-    .replace(/#/g, "\\#")
-    .replace(/\$/g, "\\$");
+  return value.replace(/[\\{}&%_#$^~]/g, (ch) => BIBTEX_ESCAPE_MAP[ch] ?? ch);
+}
+
+function escapeBibTeXUrl(value: string): string {
+  return value.replace(/([%#{}])/g, "\\$1");
+}
+
+function toAlphaSuffix(index: number): string {
+  let n = index;
+  let out = "";
+  do {
+    out = String.fromCharCode(97 + (n % 26)) + out;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return out;
 }
 
 export function slugifyFilename(topic: string, maxLength = 48): string {
@@ -66,13 +87,14 @@ export function makeCitationKey(
     return base;
   }
 
-  let suffixCode = 97; // 'a'
-  while (usedKeys.has(`${base}${String.fromCharCode(suffixCode)}`)) {
-    suffixCode += 1;
+  let idx = 0;
+  let candidate = `${base}${toAlphaSuffix(idx)}`;
+  while (usedKeys.has(candidate)) {
+    idx += 1;
+    candidate = `${base}${toAlphaSuffix(idx)}`;
   }
-  const unique = `${base}${String.fromCharCode(suffixCode)}`;
-  usedKeys.add(unique);
-  return unique;
+  usedKeys.add(candidate);
+  return candidate;
 }
 
 export function extractArxivId(externalId: string): string | null {
@@ -103,14 +125,14 @@ export function generateBibTeX(sources: SourceItem[]): string {
 
     const arxivId = extractArxivId(src.external_id);
     if (arxivId) {
-      fields.push(`  eprint = {${arxivId}}`);
+      fields.push(`  eprint = {${escapeBibTeXUrl(arxivId)}}`);
       fields.push("  archivePrefix = {arXiv}");
     } else if (src.source_type !== "web") {
       fields.push(`  note = {Source ID: ${escapeBibTeX(src.external_id)}}`);
     }
 
     if (src.url) {
-      fields.push(`  url = {${src.url}}`);
+      fields.push(`  url = {${escapeBibTeXUrl(src.url)}}`);
     }
 
     return `@${entryType}{${key},\n${fields.join(",\n")}\n}`;
@@ -204,8 +226,7 @@ export function generateMarkdownReport(job: JobDetail): string {
     });
   }
 
-  const matrix = (report as { comparison_matrix?: Array<Record<string, string>> })
-    .comparison_matrix;
+  const matrix = report.comparison_matrix;
   if (Array.isArray(matrix) && matrix.length > 0) {
     lines.push(
       "## Paper Comparison Matrix",
@@ -275,7 +296,8 @@ export function generateComparisonCsv(
   }>,
 ): string {
   const escCsv = (val: string) => {
-    const safe = val.replace(/"/g, '""');
+    const neutralized = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+    const safe = neutralized.replace(/"/g, '""');
     return `"${safe}"`;
   };
   const header = [

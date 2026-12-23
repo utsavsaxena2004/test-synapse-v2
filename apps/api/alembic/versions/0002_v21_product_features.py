@@ -51,6 +51,12 @@ def upgrade() -> None:
             server_default="[]",
         ),
         sa.Column(
+            "grounded",
+            sa.Boolean(),
+            nullable=False,
+            server_default=sa.true(),
+        ),
+        sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
             server_default=sa.func.now(),

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import DocumentChunk, Source
-from app.rag.embeddings import EmbeddingProvider, get_embedding_service
+from app.rag.embeddings import EmbeddingProvider
 from app.rag.schemas import HybridSearchQuery, HybridSearchResponse, RetrievedChunk
 
 
@@ -67,8 +67,16 @@ def reciprocal_rank_fusion(
         merged.values(),
         key=lambda item: (
             -float(item["rrf_score"]),  # type: ignore[arg-type]
-            -(float(item["vector_similarity"]) if item["vector_similarity"] is not None else -1.0),  # type: ignore[arg-type]
-            -(float(item["lexical_score"]) if item["lexical_score"] is not None else -1.0),  # type: ignore[arg-type]
+            -(
+                float(item["vector_similarity"])
+                if item["vector_similarity"] is not None
+                else -1.0
+            ),
+            -(
+                float(item["lexical_score"])
+                if item["lexical_score"] is not None
+                else -1.0
+            ),
         ),
     )
 
@@ -100,12 +108,22 @@ def reciprocal_rank_fusion(
 class HybridRetriever:
     """Executes pgvector cosine + PostgreSQL GIN full-text search with RRF fusion."""
 
-    def __init__(self, *, embedder: EmbeddingProvider | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        embedder: EmbeddingProvider | None = None,
+        disable_embeddings: bool = False,
+    ) -> None:
         self._embedder = embedder
+        self._disable_embeddings = disable_embeddings
 
-    def _get_embedder(self) -> EmbeddingProvider:
+    def _get_embedder(self) -> EmbeddingProvider | None:
+        if self._disable_embeddings:
+            return None
         if self._embedder is None:
-            self._embedder = get_embedding_service()
+            from app.rag.embeddings import resolve_optional_embedder
+
+            self._embedder = resolve_optional_embedder()
         return self._embedder
 
     async def _vector_search(
@@ -213,10 +231,13 @@ class HybridRetriever:
         params: HybridSearchQuery,
     ) -> HybridSearchResponse:
         started = time.perf_counter()
-        query_vector = await self._get_embedder().embed_query(params.query)
+        embedder = self._get_embedder()
 
-        # Run sequentially on the shared AsyncSession (asyncpg forbids concurrent queries on one connection)
-        vector_hits = await self._vector_search(session, params, query_vector)
+        # Run sequentially on shared AsyncSession (asyncpg forbids concurrent ops on one connection)
+        vector_hits: list[RankedCandidate] = []
+        if embedder is not None:
+            query_vector = await embedder.embed_query(params.query)
+            vector_hits = await self._vector_search(session, params, query_vector)
         lexical_hits = await self._lexical_search(session, params)
 
         fused = reciprocal_rank_fusion(

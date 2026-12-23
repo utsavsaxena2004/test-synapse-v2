@@ -57,7 +57,9 @@ def test_verify_citations_passes_when_all_references_match_retrieved_chunks() ->
             Hypothesis(
                 title="Adaptive RRF k-parameter",
                 statement="Query-length adaptive RRF weights outperform fixed k=60.",
-                rationale="Short queries favor lexical matches while long queries favor dense vectors.",
+                rationale=(
+                    "Short queries favor lexical matches while long queries favor dense vectors."
+                ),
                 testable_prediction="Adaptive k improves MRR@10 by >3% on SciFact.",
                 supporting_external_ids=[c1.external_id],
                 novelty_score=8.2,

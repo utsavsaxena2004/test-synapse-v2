@@ -162,4 +162,45 @@ describe("Phase 3 - BibTeX & Markdown Exporters", () => {
     assert.match(csv, /^Paper Title,External ID,Methodology,Datasets \/ Benchmarks,Key Results,Limitations/);
     assert.match(csv, /"Paper ""Alpha"", v2","arxiv:2601\.12345"/);
   });
+
+  it("escapes braces, caret, tilde, and URL special characters cleanly", () => {
+    const escaped = escapeBibTeX("A\\B {C} ^ ~ & % _ # $");
+    assert.equal(escaped, "A\\textbackslash{}B \\{C\\} \\^{} \\~{} \\& \\% \\_ \\# \\$");
+    const bib = generateBibTeX([
+      makeSource({ url: "https://example.com/a%20b#frag{x}" }),
+    ]);
+    assert.match(bib, /url = \{https:\/\/example\.com\/a\\%20b\\#frag\\\{x\\\}\}/);
+  });
+
+  it("keeps citation keys strictly alphanumeric past 26 collisions", () => {
+    const used = new Set<string>();
+    const keys: string[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      keys.push(makeCitationKey(makeSource({ id: `s-${i}`, title: "Hybrid Search" }), used));
+    }
+    assert.equal(new Set(keys).size, 30);
+    for (const k of keys) {
+      assert.match(k, /^[a-z0-9]+$/);
+    }
+    assert.equal(keys[26], "lovelace2026hybridz");
+    assert.equal(keys[27], "lovelace2026hybridaa");
+  });
+
+  it("neutralizes spreadsheet formula injection in CSV export", () => {
+    const csv = generateComparisonCsv([
+      {
+        external_id: "arxiv:1",
+        paper_title: "=CMD|' /C calc'!A0",
+        methodology: "+SUM(A1:A2)",
+        datasets_or_benchmarks: "-1+2",
+        key_results: "@HYPERLINK(\"http://evil\")",
+        limitations: "\t=1+1",
+      },
+    ]);
+    assert.match(csv, /"'=CMD\|' \/C calc'!A0"/);
+    assert.match(csv, /"'\+SUM\(A1:A2\)"/);
+    assert.match(csv, /"'-1\+2"/);
+    assert.match(csv, /"'@HYPERLINK/);
+    assert.match(csv, /"'\t=1\+1"/);
+  });
 });

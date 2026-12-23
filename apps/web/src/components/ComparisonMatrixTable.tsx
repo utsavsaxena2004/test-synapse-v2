@@ -3,6 +3,7 @@
 import { Download, ExternalLink, Table2 } from "lucide-react";
 
 import { downloadTextFile, generateComparisonCsv, slugifyFilename } from "@/lib/exporters";
+import { safeHttpUrl } from "@/lib/formatters";
 import type { PaperComparisonRow, SourceItem } from "@/types/synapse";
 
 interface ComparisonMatrixTableProps {
@@ -70,6 +71,7 @@ export function ComparisonMatrixTable({
           <tbody className="divide-y divide-slate-800/70 bg-slate-950/50">
             {rows.map((row, idx) => {
               const source = sourceIndex.get(row.external_id);
+              const safeUrl = safeHttpUrl(source?.url);
               return (
                 <tr
                   key={`${row.external_id}-${idx}`}
@@ -87,11 +89,11 @@ export function ComparisonMatrixTable({
                       <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                         {row.external_id}
                       </span>
-                      {source && (
+                      {safeUrl && (
                         <a
-                          href={source.url}
+                          href={safeUrl}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[10px] text-cyan-400 hover:underline"
                         >
                           Link <ExternalLink className="h-2.5 w-2.5" />

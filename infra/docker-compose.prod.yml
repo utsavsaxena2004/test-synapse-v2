@@ -4,7 +4,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-synapse}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      # Use a URL-safe password (alphanumeric / - / _) since it is interpolated into DATABASE_URL.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set URL-safe POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-synapse}
     volumes:
       - synapse_pgdata:/var/lib/postgresql/data
@@ -37,11 +38,28 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       PORT: "8003"
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
     depends_on:
       redis:
         condition: service_healthy
-    ports:
-      - "8003:8003"
+    # Intentionally NOT published to host ports: accessible only on the internal Docker network.
+
+  migrate:
+    build:
+      context: ../apps/api
+      dockerfile: Dockerfile
+    restart: "no"
+    env_file:
+      - path: ../.env.production
+        required: false
+    environment:
+      APP_ENV: production
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD:?Set URL-safe POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-synapse}}
+      REDIS_URL: redis://redis:6379/0
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   api:
     build:
@@ -53,14 +71,15 @@ services:
         required: false
     environment:
       APP_ENV: production
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-synapse}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD:?Set URL-safe POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-synapse}}
       REDIS_URL: redis://redis:6379/0
       MCP_SERVER_URL: http://mcp-research-tools:8003/mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
       PORT: "8000"
-    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       mcp-research-tools:
@@ -83,11 +102,14 @@ services:
         required: false
     environment:
       APP_ENV: production
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-synapse}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-synapse}:${POSTGRES_PASSWORD:?Set URL-safe POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-synapse}}
       REDIS_URL: redis://redis:6379/0
       MCP_SERVER_URL: http://mcp-research-tools:8003/mcp
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
     command: ["arq", "app.worker.WorkerSettings"]
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       api:
         condition: service_healthy
 
@@ -96,11 +118,10 @@ services:
       context: ../apps/web
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
+        NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:?Set NEXT_PUBLIC_API_BASE_URL}
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:-http://localhost:8000}
       PORT: "3000"
     depends_on:
       api:

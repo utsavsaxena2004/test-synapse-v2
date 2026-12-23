@@ -9,8 +9,9 @@ import {
   Quote,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { safeHttpUrl } from "@/lib/formatters";
 import type { CitationRef, SourceItem } from "@/types/synapse";
 
 export interface SelectedCitation {
@@ -26,6 +27,9 @@ interface CitationDrawerProps {
 
 export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
   const [copiedChunkId, setCopiedChunkId] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!selected) return;
@@ -33,13 +37,21 @@ export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
       }
     }
 
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [selected, onClose]);
+  }, [selected]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!selected) return null;
 
@@ -52,13 +64,21 @@ export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
   const pageNumber = citation?.page_number ?? null;
   const supportingQuote = citation?.supporting_quote || "";
   const chunkId = citation?.chunk_id || "";
+  const paperHref = safeHttpUrl(source?.url);
+  const pdfHref = safeHttpUrl(source?.pdf_url);
 
   async function handleCopyChunkId() {
     if (!chunkId) return;
     try {
       await navigator.clipboard.writeText(chunkId);
       setCopiedChunkId(true);
-      setTimeout(() => setCopiedChunkId(false), 1800);
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedChunkId(false);
+      }, 1800);
     } catch {
       // Clipboard API may be unavailable in restricted browser contexts
     }
@@ -196,20 +216,22 @@ export function CitationDrawer({ selected, onClose }: CitationDrawerProps) {
 
           {source ? (
             <div className="flex flex-wrap gap-2.5 pt-2">
-              <a
-                href={source.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
-              >
-                <ExternalLink className="h-4 w-4" />
-                Open Paper
-              </a>
-              {source.pdf_url && (
+              {paperHref && (
                 <a
-                  href={source.pdf_url}
+                  href={paperHref}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Open Paper
+                </a>
+              )}
+              {pdfHref && (
+                <a
+                  href={pdfHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-200 transition hover:border-slate-600 hover:bg-slate-800"
                 >
                   <FileText className="h-4 w-4" />

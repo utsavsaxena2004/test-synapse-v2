@@ -6,9 +6,10 @@ import {
   Search,
   ShieldCheck,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "@/lib/cn";
+import { safeHttpUrl } from "@/lib/formatters";
 import type { SourceItem } from "@/types/synapse";
 
 interface HitlApprovalPanelProps {
@@ -31,13 +32,33 @@ export function HitlApprovalPanel({
   );
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
+  const lastJobIdRef = useRef<string>(jobId);
+  const seenIdsRef = useRef<Set<string>>(new Set(sources.map((s) => s.external_id)));
 
   useEffect(() => {
-    setSelected(
-      new Set(sources.filter((s) => s.approved_by_user).map((s) => s.external_id)),
-    );
-    setQuery("");
-    setTypeFilter("all");
+    if (lastJobIdRef.current !== jobId) {
+      lastJobIdRef.current = jobId;
+      seenIdsRef.current = new Set(sources.map((s) => s.external_id));
+      setSelected(
+        new Set(sources.filter((s) => s.approved_by_user).map((s) => s.external_id)),
+      );
+      setQuery("");
+      setTypeFilter("all");
+      return;
+    }
+
+    const newlyAdded = sources.filter((s) => !seenIdsRef.current.has(s.external_id));
+    if (newlyAdded.length === 0) return;
+    for (const src of newlyAdded) {
+      seenIdsRef.current.add(src.external_id);
+    }
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const src of newlyAdded) {
+        if (src.approved_by_user) next.add(src.external_id);
+      }
+      return next;
+    });
   }, [jobId, sources]);
 
   const sourceTypes = useMemo(() => {
@@ -169,6 +190,7 @@ export function HitlApprovalPanel({
         ) : (
           filteredSources.map((src) => {
             const isChecked = selected.has(src.external_id);
+            const safeUrl = safeHttpUrl(src.url);
             return (
               <label
                 key={src.id}
@@ -203,15 +225,17 @@ export function HitlApprovalPanel({
                     <span className="font-mono text-[10px] text-slate-500">
                       {src.external_id}
                     </span>
-                    <a
-                      href={src.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:underline"
-                    >
-                      Open <ExternalLink className="h-3 w-3" />
-                    </a>
+                    {safeUrl && (
+                      <a
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="ml-auto inline-flex items-center gap-1 text-[11px] font-medium text-cyan-400 hover:underline"
+                      >
+                        Open <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
                   </div>
 
                   <div className="mb-1 text-sm font-semibold leading-snug text-slate-100">

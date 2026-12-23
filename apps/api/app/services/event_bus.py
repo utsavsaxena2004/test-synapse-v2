@@ -206,10 +206,28 @@ class JobEventBus:
                     stmt = stmt.where(JobEvent.id > anchor_id).limit(limit)
                     rows = list((await session.execute(stmt)).scalars().all())
                 else:
-                    all_rows = list((await session.execute(stmt)).scalars().all())
-                    rows = [
-                        row for row in all_rows if _is_after_cursor(row.stream_id, cursor)
-                    ][:limit]
+                    rows = []
+                    last_pk = 0
+                    batch_size = max(100, min(limit, 250))
+                    max_batches = 20
+                    for _ in range(max_batches):
+                        batch_stmt = (
+                            select(JobEvent)
+                            .where(JobEvent.job_id == job_uuid, JobEvent.id > last_pk)
+                            .order_by(JobEvent.id.asc())
+                            .limit(batch_size)
+                        )
+                        batch = list((await session.execute(batch_stmt)).scalars().all())
+                        if not batch:
+                            break
+                        for row in batch:
+                            if _is_after_cursor(row.stream_id, cursor):
+                                rows.append(row)
+                                if len(rows) >= limit:
+                                    break
+                        if len(rows) >= limit or len(batch) < batch_size:
+                            break
+                        last_pk = batch[-1].id
             else:
                 rows = list((await session.execute(stmt.limit(limit))).scalars().all())
 

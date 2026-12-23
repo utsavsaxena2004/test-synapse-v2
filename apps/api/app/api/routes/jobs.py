@@ -27,13 +27,19 @@ from app.api.schemas import (
 from app.config import get_settings
 from app.db.models import JobStatus, ResearchJob, Source
 from app.db.session import get_db
+from app.logging_config import redact_secrets
 from app.services.event_bus import JobEventBus
 from app.services.rate_limit import (
+    RateLimitUnavailableError,
     check_and_increment_daily_quota,
+    delete_ephemeral_byok_key,
+    enforce_dual_daily_quota,
+    extract_client_ip,
     get_quota_status,
-    sanitize_session_id,
+    refund_daily_quota,
     store_ephemeral_byok_key,
     validate_byok_headers,
+    validate_session_id_header,
 )
 
 logger = structlog.get_logger(__name__)
@@ -67,16 +73,25 @@ def get_redis_client(request: Request) -> Any:
     return getattr(request.app.state, "redis", None)
 
 
-def _caller_scope_id(request: Request, session_id: str | None) -> str:
-    if session_id:
-        return f"session:{session_id}"
-    client_host = request.client.host if request.client else "unknown"
-    return f"ip:{client_host}"
+def _parse_session_id(raw_header: str | None) -> str | None:
+    try:
+        return validate_session_id_header(raw_header)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
 
 def _enforce_job_owner(job: ResearchJob, session_id: str | None) -> None:
-    """Return 404 when a caller provides a session ID that does not own the job."""
-    if session_id is not None and job.owner_id is not None and job.owner_id != session_id:
+    """Fail-closed owner guard returning 404 to prevent job existence leakage.
+
+    Note: X-Synapse-Session-Id is a lightweight anonymous isolation token; for strong
+    multi-tenant confidentiality, replace it with server-signed HttpOnly cookies or auth tokens.
+    """
+    if job.owner_id is not None and session_id != job.owner_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    if job.owner_id is None and get_settings().app_env != "test":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
 
 
@@ -110,22 +125,48 @@ def _to_job_detail(job: ResearchJob, sources: list[Source]) -> JobDetailResponse
     )
 
 
+async def _refund_scopes(
+    redis_client: Any,
+    scopes: list[str],
+    *,
+    bucket: str,
+) -> None:
+    for scope_id in scopes:
+        await refund_daily_quota(redis_client, scope_id, bucket=bucket)
+
+
 @quota_router.get("/quota", response_model=QuotaResponse)
 async def read_daily_quota(
     request: Request,
     redis_client: Annotated[Any, Depends(get_redis_client)],
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> QuotaResponse:
-    """Return the caller's remaining free daily research runs."""
+    """Return the caller's remaining free daily research runs (stricter of IP and session)."""
     settings = get_settings()
-    session_id = sanitize_session_id(x_session_id)
-    scope_id = _caller_scope_id(request, session_id)
-    quota = await get_quota_status(redis_client, scope_id, settings.free_daily_job_limit)
+    session_id = _parse_session_id(x_session_id)
+    client_ip = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
+    ip_quota = await get_quota_status(
+        redis_client,
+        f"ip:{client_ip}",
+        settings.free_daily_job_limit,
+        bucket="jobs",
+    )
+    effective = ip_quota
+    if session_id is not None:
+        sess_quota = await get_quota_status(
+            redis_client,
+            f"session:{session_id}",
+            settings.free_daily_job_limit,
+            bucket="jobs",
+        )
+        if sess_quota.remaining < effective.remaining:
+            effective = sess_quota
+
     return QuotaResponse(
-        used=quota.used,
-        remaining=quota.remaining,
-        limit=quota.limit,
-        reset_in_seconds=quota.retry_after_seconds,
+        used=effective.used,
+        remaining=effective.remaining,
+        limit=effective.limit,
+        reset_in_seconds=effective.retry_after_seconds,
     )
 
 
@@ -147,7 +188,7 @@ async def create_job(
 ) -> JobCreateResponse:
     """Create a research job and enqueue it asynchronously on the ARQ worker."""
     settings = get_settings()
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
 
     try:
         byok_creds = validate_byok_headers(x_llm_key, x_llm_provider)
@@ -157,25 +198,56 @@ async def create_job(
             detail=str(exc),
         ) from exc
 
-    # Free-tier daily quota applies only when user is NOT supplying a BYOK key
-    if byok_creds is None:
-        scope_id = _caller_scope_id(request, session_id)
-        quota = await check_and_increment_daily_quota(
-            redis_client,
-            scope_id,
-            settings.free_daily_job_limit,
-        )
-        if not quota.allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=(
-                    f"Daily free limit reached ({quota.limit} runs/day). "
-                    "Add your own API key in Settings to run unlimited research."
-                ),
-                headers={"Retry-After": str(quota.retry_after_seconds)},
-            )
+    client_ip = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
+    ip_scope = f"ip:{client_ip}"
+    session_scope = f"session:{session_id}" if session_id is not None else None
+    charged_scopes: list[str] = []
+    quota_bucket = "jobs"
+    extra_secrets: tuple[str, ...] = (byok_creds[1],) if byok_creds is not None else ()
 
-    config_json = {
+    try:
+        if byok_creds is None:
+            quota, charged_scopes = await enforce_dual_daily_quota(
+                redis_client,
+                ip_scope_id=ip_scope,
+                session_scope_id=session_scope,
+                daily_limit=settings.free_daily_job_limit,
+                bucket="jobs",
+            )
+            if not quota.allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"Daily free limit reached ({quota.limit} runs/day). "
+                        "Add your own API key in Settings to run unlimited research."
+                    ),
+                    headers={"Retry-After": str(quota.retry_after_seconds)},
+                )
+        else:
+            quota_bucket = "byok_jobs"
+            byok_quota = await check_and_increment_daily_quota(
+                redis_client,
+                ip_scope,
+                settings.byok_daily_job_limit,
+                bucket="byok_jobs",
+            )
+            if not byok_quota.allowed:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"BYOK job rate limit reached ({byok_quota.limit} runs/day per IP). "
+                        "Please try again later."
+                    ),
+                    headers={"Retry-After": str(byok_quota.retry_after_seconds)},
+                )
+            charged_scopes = [ip_scope]
+    except RateLimitUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiter is temporarily unavailable. Please retry shortly.",
+        ) from exc
+
+    config_json: dict[str, Any] = {
         "max_loops": (
             payload.max_loops
             if payload.max_loops is not None
@@ -193,6 +265,7 @@ async def create_job(
         ),
         "enable_hitl_review": payload.enable_hitl_review,
         "allow_pdf_ingestion": payload.allow_pdf_ingestion,
+        "requires_byok": byok_creds is not None,
     }
 
     job = ResearchJob(
@@ -202,8 +275,12 @@ async def create_job(
         owner_id=session_id,
     )
     db.add(job)
-    await db.commit()
-    await db.refresh(job)
+    try:
+        await db.commit()
+        await db.refresh(job)
+    except Exception:
+        await _refund_scopes(redis_client, charged_scopes, bucket=quota_bucket)
+        raise
 
     # Pass BYOK credential strictly through ephemeral short-TTL Redis (NEVER Postgres/logs)
     if byok_creds is not None:
@@ -211,7 +288,12 @@ async def create_job(
         try:
             await store_ephemeral_byok_key(redis_client, job.id, byok_provider, byok_key)
         except Exception as exc:
-            logger.error("ephemeral_byok_store_failed", job_id=str(job.id), error=str(exc))
+            await _refund_scopes(redis_client, charged_scopes, bucket=quota_bucket)
+            logger.error(
+                "ephemeral_byok_store_failed",
+                job_id=str(job.id),
+                error=redact_secrets(str(exc), extra_secrets=extra_secrets),
+            )
             job.status = JobStatus.FAILED
             job.error_message = "Could not securely stage BYOK credentials for worker."
             await db.commit()
@@ -220,33 +302,46 @@ async def create_job(
                 detail="Could not securely stage BYOK credentials.",
             ) from exc
 
-    await event_bus.publish(
-        job.id,
-        "job_queued",
-        {
-            "job_id": str(job.id),
-            "topic": job.topic,
-            "enable_hitl_review": config_json["enable_hitl_review"],
-            "byok": byok_creds is not None,
-        },
-    )
-
     try:
+        await event_bus.publish(
+            job.id,
+            "job_queued",
+            {
+                "job_id": str(job.id),
+                "topic": job.topic,
+                "enable_hitl_review": config_json["enable_hitl_review"],
+                "byok": byok_creds is not None,
+            },
+        )
         await arq_pool.enqueue_job(
             "run_research_job",
             str(job.id),
             _job_id=f"run:{job.id}",
         )
     except Exception as exc:
-        logger.exception("enqueue_research_job_failed", job_id=str(job.id))
-        job.status = JobStatus.FAILED
-        job.error_message = f"Failed to enqueue job: {exc}"[:2000]
-        await db.commit()
-        await event_bus.publish(
-            job.id,
-            "job_failed",
-            {"job_id": str(job.id), "error": "Failed to enqueue job on worker queue."},
+        if byok_creds is not None:
+            await delete_ephemeral_byok_key(redis_client, job.id)
+        await _refund_scopes(redis_client, charged_scopes, bucket=quota_bucket)
+        logger.error(
+            "enqueue_research_job_failed",
+            job_id=str(job.id),
+            error_type=type(exc).__name__,
+            error=redact_secrets(str(exc), extra_secrets=extra_secrets)[:500],
         )
+        job.status = JobStatus.FAILED
+        job.error_message = redact_secrets(
+            f"Failed to enqueue job: {exc}",
+            extra_secrets=extra_secrets,
+        )[:2000]
+        await db.commit()
+        try:
+            await event_bus.publish(
+                job.id,
+                "job_failed",
+                {"job_id": str(job.id), "error": "Failed to enqueue job on worker queue."},
+            )
+        except Exception:
+            logger.warning("enqueue_failure_event_publish_failed", job_id=str(job.id))
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not enqueue research job on background queue.",
@@ -275,11 +370,11 @@ async def list_jobs(
     offset: Annotated[int, Query(ge=0)] = 0,
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> JobListResponse:
-    """List research jobs ordered newest-first, scoped by X-Synapse-Session-Id when supplied."""
+    """List research jobs ordered newest-first, scoped by X-Synapse-Session-Id."""
     settings = get_settings()
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
 
-    if session_id is None and settings.app_env == "production":
+    if session_id is None and settings.app_env != "test":
         return JobListResponse(items=[], total=0, limit=limit, offset=offset)
 
     count_stmt = select(func.count(ResearchJob.id))
@@ -313,7 +408,7 @@ async def get_job(
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> JobDetailResponse:
     """Fetch full research job status, discovered sources, metrics, and final report."""
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -343,7 +438,7 @@ async def list_job_events(
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> JobEventListResponse:
     """Return persisted job events as JSON, optionally resuming after last_event_id."""
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -374,7 +469,7 @@ async def approve_sources(
     x_llm_provider: Annotated[str | None, Header(alias="X-Synapse-LLM-Provider")] = None,
 ) -> ApproveSourcesResponse:
     """Approve human-selected sources for an AWAITING_REVIEW job and enqueue resume."""
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -397,6 +492,15 @@ async def approve_sources(
             detail=str(exc),
         ) from exc
 
+    if bool((job.config_json or {}).get("requires_byok")) and byok_creds is None:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=(
+                "This job was started with Bring Your Own Key (BYOK). "
+                "Supply X-Synapse-LLM-Key to resume synthesis."
+            ),
+        )
+
     db_sources = list(
         (await db.execute(select(Source).where(Source.job_id == job_id))).scalars().all()
     )
@@ -418,23 +522,39 @@ async def approve_sources(
         if not is_approved:
             rejected_count += 1
 
-    job.status = JobStatus.QUEUED
-    await db.commit()
-
+    extra_secrets: tuple[str, ...] = (byok_creds[1],) if byok_creds is not None else ()
     if byok_creds is not None:
-        await store_ephemeral_byok_key(redis_client, job.id, byok_creds[0], byok_creds[1])
+        try:
+            await store_ephemeral_byok_key(redis_client, job.id, byok_creds[0], byok_creds[1])
+        except Exception as exc:
+            logger.error(
+                "ephemeral_byok_store_on_resume_failed",
+                job_id=str(job_id),
+                error=redact_secrets(str(exc), extra_secrets=extra_secrets),
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Could not securely stage BYOK credentials for resume.",
+            ) from exc
 
-    await event_bus.publish(
-        job_id,
-        "sources_approved",
-        {
-            "job_id": str(job_id),
-            "approved_external_ids": payload.approved_external_ids,
-            "rejected_count": rejected_count,
-        },
-    )
+    job.status = JobStatus.QUEUED
+    try:
+        await db.commit()
+    except Exception:
+        if byok_creds is not None:
+            await delete_ephemeral_byok_key(redis_client, job.id)
+        raise
 
     try:
+        await event_bus.publish(
+            job_id,
+            "sources_approved",
+            {
+                "job_id": str(job_id),
+                "approved_external_ids": payload.approved_external_ids,
+                "rejected_count": rejected_count,
+            },
+        )
         await arq_pool.enqueue_job(
             "resume_research_job",
             str(job_id),
@@ -442,7 +562,14 @@ async def approve_sources(
             _job_id=f"resume:{job_id}",
         )
     except Exception as exc:
-        logger.exception("enqueue_resume_job_failed", job_id=str(job_id))
+        if byok_creds is not None:
+            await delete_ephemeral_byok_key(redis_client, job.id)
+        logger.error(
+            "enqueue_resume_job_failed",
+            job_id=str(job_id),
+            error_type=type(exc).__name__,
+            error=redact_secrets(str(exc), extra_secrets=extra_secrets)[:500],
+        )
         job.status = JobStatus.AWAITING_REVIEW
         await db.commit()
         raise HTTPException(
@@ -471,7 +598,7 @@ async def stream_job_events(
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> StreamingResponse:
     """Stream real-time job progress over SSE with durable Last-Event-ID replay."""
-    session_id = sanitize_session_id(x_session_id)
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -510,12 +637,18 @@ async def update_job_visibility(
     db: Annotated[AsyncSession, Depends(get_db)],
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> JobVisibilityResponse:
-    """Toggle whether a research job dossier is publicly shareable at /report/{job_id}."""
-    session_id = sanitize_session_id(x_session_id)
+    """Toggle whether a completed research job dossier is publicly shareable."""
+    session_id = _parse_session_id(x_session_id)
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
     _enforce_job_owner(job, session_id)
+
+    if payload.is_public and job.status != JobStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only completed research jobs can be shared publicly.",
+        )
 
     job.is_public = payload.is_public
     await db.commit()

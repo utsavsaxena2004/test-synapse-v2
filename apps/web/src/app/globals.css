@@ -101,17 +101,13 @@
     margin: 0 !important;
   }
 
-  section,
-  article,
-  div {
+  main * {
     background-color: transparent !important;
     border-color: #cbd5e1 !important;
     color: #0f172a !important;
   }
 
-  .print\:hidden,
-  header,
-  aside {
+  .print\:hidden {
     display: none !important;
   }
 

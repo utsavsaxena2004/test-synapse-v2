@@ -81,3 +81,52 @@ async def test_mcp_neo4j_tool_blocks_write_query_over_protocol() -> None:
         )
         assert result.is_error is True
         assert "forbidden" in result.content[0].text.lower()
+
+
+async def test_bearer_auth_middleware_enforces_token() -> None:
+    from mcp_research_tools.server import BearerAuthMiddleware
+
+    async def _ok_app(_scope: object, _receive: object, send: object) -> None:
+        await send(  # type: ignore[operator]
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/plain")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b"ok"})  # type: ignore[operator]
+
+    protected = BearerAuthMiddleware(_ok_app, "super-secret-token")
+
+    async def _call(headers: list[tuple[bytes, bytes]]) -> int:
+        captured: list[dict[str, object]] = []
+
+        async def _send(msg: dict[str, object]) -> None:
+            captured.append(msg)
+
+        async def _receive() -> dict[str, object]:
+            return {"type": "http.request", "body": b""}
+
+        await protected({"type": "http", "headers": headers}, _receive, _send)
+        return int(captured[0]["status"])  # type: ignore[arg-type]
+
+    assert await _call([]) == 401
+    assert await _call([(b"authorization", b"Bearer wrong-token")]) == 401
+    assert await _call([(b"authorization", b"Bearer super-secret-token")]) == 200
+
+
+def test_validate_readonly_cypher_blocks_parameterless_call() -> None:
+    import pytest
+
+    from mcp_research_tools.tools.neo4j_readonly import (
+        CypherReadOnlyViolation,
+        validate_readonly_cypher,
+    )
+
+    with pytest.raises(CypherReadOnlyViolation):
+        validate_readonly_cypher("CALL db.labels")
+    with pytest.raises(CypherReadOnlyViolation):
+        validate_readonly_cypher("CALL apoc.export.all RETURN 1")
+
+    # Subquery CALL { ... } must remain allowed
+    assert validate_readonly_cypher("CALL { MATCH (n) RETURN n } RETURN n")

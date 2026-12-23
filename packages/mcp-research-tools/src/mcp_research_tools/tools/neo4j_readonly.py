@@ -24,8 +24,11 @@ _FORBIDDEN_KEYWORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Procedure calls: CALL some.proc(...)  (ignores CALL { ... } subqueries)
-_PROCEDURE_CALL_RE = re.compile(r"\bCALL\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(", re.IGNORECASE)
+# Procedure calls: CALL some.proc or CALL some.proc(...)  (ignores CALL { ... } subqueries)
+_PROCEDURE_CALL_RE = re.compile(
+    r"\bCALL\s+(?!\{)([A-Za-z_][A-Za-z0-9_.]*)",
+    re.IGNORECASE,
+)
 
 ALLOWED_READONLY_PROCEDURES = frozenset(
     {

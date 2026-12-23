@@ -42,8 +42,8 @@
 
 ![uv](https://img.shields.io/badge/uv-package_manager-DE5FE9?logo=uv&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-linter-D7FF64?logo=ruff&logoColor=black)
-![Pytest](https://img.shields.io/badge/Pytest-61_tests-0A9EDC?logo=pytest&logoColor=white)
-![Node Test](https://img.shields.io/badge/tsx_--test-15_tests-339933?logo=nodedotjs&logoColor=white)
+![Pytest](https://img.shields.io/badge/Pytest-verified-0A9EDC?logo=pytest&logoColor=white)
+![Node Test](https://img.shields.io/badge/tsx_--test-verified-339933?logo=nodedotjs&logoColor=white)
 
 ---
 
@@ -51,150 +51,109 @@
 
 - [Overview](#overview)
 - [Synapse v2.1 Features](#synapse-v21-features)
-- [Key Features & Capabilities (v2.0.0)](#key-features--capabilities-v200)
-- [System Architecture & Pipeline Flow](#system-architecture--pipeline-flow)
+- [Architecture & Core Pipeline](#architecture--core-pipeline)
 - [Tech Stack & Architecture Matrix](#tech-stack--architecture-matrix)
 - [Repository Structure](#repository-structure)
 - [Quick Start & Local Setup](#quick-start--local-setup)
 - [Cloud Deployment Guide](#cloud-deployment-guide)
 - [Running Tests & Quality Checks](#running-tests--quality-checks)
-- [Engineering Challenges & Hardening Highlights](#engineering-challenges--hardening-highlights)
 - [Security & Git Hygiene Notes](#security--git-hygiene-notes)
 
 ---
 
 ## Overview
 
-**Synapse 2.0** is an enterprise-grade, full-stack autonomous multi-agent scientific research and discovery platform. Built to bridge the gap between simple search aggregators and deep academic synthesis, Synapse 2.0 orchestrates high-throughput literature discovery, full-text document parsing, hybrid vector/lexical retrieval, hypothesis formulation, and adversarial validation into a unified, reproducible pipeline.
+**Synapse v2.1** is a full-stack autonomous multi-agent scientific research and synthesis workbench. It orchestrates academic literature discovery, optional full-text PDF parsing, hybrid vector + lexical retrieval, hypothesis formulation, deterministic citation auditing, and adversarial self-correction.
 
 ### Moving Beyond Single-Shot Prompting
 
-Traditional LLM search tools rely on single-shot prompt chains evaluated against truncated search engine snippets. This approach introduces severe limitations: hallucinated citations, loss of technical depth, vulnerability to SEO bias, and an inability to perform complex multi-hop reasoning across technical literature.
+Traditional LLM search wrappers run single-shot prompts over truncated snippets, leading to fabricated citations and weak technical depth. Synapse structures academic synthesis around:
 
-Synapse 2.0 fundamentally restructures autonomous academic research through a **self-correcting multi-agent system**:
-
-1. **Targeted Query Planning:** Deconstructs complex research goals into sub-queries across academic domains (computer science, physics, biology, medicine).
-2. **Optional Human-in-the-Loop (HITL) Curation:** Enables domain experts to audit, filter, or introduce specific source URLs and papers before deep ingestion.
-3. **Full-Text Layout-Aware Parsing:** Leverages **IBM Docling** to convert raw academic PDFs into structured document objects, preserving tables, formulas, and structural hierarchy.
-4. **Hybrid Dense + Lexical RAG:** Indexes chunks into PostgreSQL using dual-indexing — dense vector embeddings via `pgvector` alongside BM25-style lexical search using `tsvector` — fused through **Reciprocal Rank Fusion (RRF)**.
-5. **Strictly Cited Synthesis:** Generates grounded literature reviews and novel scientific hypotheses with precise, traceable inline citations linked directly to database chunk identifiers.
-6. **Deterministic Citation Verification:** Bypasses LLM self-evaluation by executing a pure-Python verification engine that audits every single claim, chunk ID, and external source identifier against raw database records.
-7. **Adversarial Critique & Self-Correction:** Subjects synthesized reports to an independent Critic Agent that detects logical gaps, weak citations, or ungrounded assertions, dynamically triggering LangGraph state revisions until strict quality criteria are met.
+1. **Targeted Query Planning:** Decomposes research questions into non-overlapping academic and web queries.
+2. **Optional Human-in-the-Loop (HITL) Curation:** Pauses at `awaiting_review` so users inspect abstracts/metadata and exclude noisy sources before indexing.
+3. **Opt-In Full-Text PDF Parsing:** Uses **IBM Docling** when `allow_pdf_ingestion=true` (defaults to `false` with abstract fallback for low-RAM safety).
+4. **Hybrid Dense + Lexical RAG:** Stores chunks in PostgreSQL with `pgvector` HNSW cosine search and `tsvector` GIN full-text search fused via **Reciprocal Rank Fusion (RRF)**. Falls back cleanly to lexical-only retrieval if no Google embedding key is configured.
+5. **Deterministic Citation Verification:** Pure-Python checks verify every cited `chunk_id`, `external_id` pairing, uncited finding count, and hypothesis `supporting_external_ids` against retrieved PostgreSQL chunks.
+6. **Adversarial Critique & Self-Correction:** A reasoning-tier Critic scores evidence quality, is deterministically overridden if citations fail, and schedules targeted follow-up searches up to `max_loops`.
 
 ---
 
 ## Synapse v2.1 Features
 
-Synapse **v2.1** upgrades the research engine into a publicly deployable scientific workbench:
-
-- **Fixed Citation Provenance & Interactive Drawer:** Aligned frontend TypeScript schemas with backend `CitationVerificationReport` (`valid_citations / total_citations_checked`), surfacing finding confidence scores, limitations callouts, and a slide-over `CitationDrawer` with verbatim supporting quotes, section/page metadata, copyable chunk IDs, and direct Paper/PDF links.
-- **Product-Grade Tailwind CSS v4 Workbench:** Replaced developer-console CSS with an Obsidian scientific UI (`Inter` + `JetBrains Mono`), a 6-stage horizontal pipeline stepper, collapsible **Engine Telemetry**, collapsible **Advanced Settings**, searchable **HITL Source Triage Board**, and 3 pre-loaded verified sample dossiers on first load.
-- **One-Click Academic Exports:** Export dossiers as **Markdown (`.md`)**, Overleaf-ready **BibTeX (`.bib`)** with deterministic keys and LaTeX escaping, **Comparison Matrix CSV**, or print-ready **PDF** via clean `@media print` stylesheets.
-- **Public Shareable Report Links (`/report/[id]`):** Toggle completed reports public via `PATCH /api/v1/jobs/{job_id}/visibility` to share standalone read-only dossiers at `/report/[id]` (private or incomplete IDs uniformly return `404`).
-- **Structured Paper Comparison Matrix:** The Summarizer populates structured cross-paper rows (`methodology`, `datasets_or_benchmarks`, `key_results`, `limitations`), displayed in a dedicated **Comparison Matrix** tab with CSV export.
-- **Chat with This Dossier:** Grounded follow-up Q&A (`GET`/`POST /api/v1/jobs/{job_id}/chat`) powered by `HybridRetriever` over approved `pgvector` chunks with deterministic citation filtering and persisted `job_chat_messages`.
-- **Session Scoping, Rate Limiting & Ephemeral BYOK:** Anonymous browser session IDs (`X-Synapse-Session-Id`) isolate user histories; Redis enforces a configurable free daily quota (`FREE_DAILY_JOB_LIMIT`, returning HTTP `429` + `Retry-After`); users can bring their own **Gemini / OpenAI / Anthropic** API key stored solely in browser `localStorage` and handed to the worker via delete-on-read Redis keys (never persisted in Postgres or logs).
-- **Low-RAM Deployment Safety:** `allow_pdf_ingestion` defaults to `false` across UI, API, and worker so small cloud containers avoid Docling OOMs.
+- **Citation Provenance & Interactive Drawer:** Frontend schemas align with `CitationVerificationReport` (`valid_citations / total_citations_checked`), surfacing finding confidence scores, limitations callouts, and a slide-over `CitationDrawer` with verbatim supporting quotes, section/page metadata, copyable chunk IDs, and validated `http`/`https` Paper/PDF links.
+- **Tailwind CSS v4 Scientific Workbench:** Obsidian UI (`Inter` + `JetBrains Mono`), 6-stage horizontal pipeline stepper, collapsible **Engine Telemetry** (collapsed by default across all statuses), collapsible **Advanced Settings**, searchable **HITL Source Triage Board**, and 3 pre-loaded verified sample dossiers.
+- **One-Click Exports:** Export dossiers as **Markdown (`.md`)**, Overleaf-ready **BibTeX (`.bib`)** (full escaping of `\ { } & % _ # $ ^ ~`, URL escaping, base-26 collision suffixes), formula-injection-safe **Comparison Matrix CSV**, or print-ready **PDF** via `@media print` stylesheets.
+- **Public Shareable Report Links (`/report/[id]`):** Toggle completed reports public via `PATCH /api/v1/jobs/{job_id}/visibility` (`409` on incomplete jobs); `GET /api/v1/public/reports/{job_id}` uniformly returns `404` for private, incomplete, or missing IDs.
+- **Structured Paper Comparison Matrix:** Summarizer outputs cross-paper rows (`methodology`, `datasets_or_benchmarks`, `key_results`, `limitations`) shown in a dedicated **Comparison Matrix** tab with CSV export.
+- **Chat with This Dossier:** Grounded follow-up Q&A (`GET`/`POST /api/v1/jobs/{job_id}/chat`) powered by `HybridRetriever` over approved chunks, deterministic citation filtering, persisted `grounded` flags, unverified-citation warnings, token cost accounting, and daily rate limits.
+- **Fail-Closed Session Scoping, Rate Limiting & BYOK:** `X-Synapse-Session-Id` is strictly validated (`422` when malformed) and enforced fail-closed (`404` on missing/mismatched owner). Atomic Redis Lua rate limiters enforce dual IP + session daily quotas on jobs and chat (`429` + exposed `Retry-After`, `503` on Redis outage). Users can bring their own **Gemini / OpenAI / Anthropic** key (`sessionStorage` by default, optional `localStorage` opt-in); HITL resumes enforce `requires_byok` (`402` if omitted).
+- **Hardened MCP & PDF Ingestion:** Production Compose keeps `mcp-research-tools` strictly internal; external deployments require `MCP_AUTH_TOKEN` bearer authentication. PDF downloads validate `http`/`https` schemes, block private/loopback/link-local IPs, and re-validate every redirect hop.
 
 ---
 
-## Key Features & Capabilities (v2.0.0)
+## Architecture & Core Pipeline
 
 ### Tiered Multi-Agent Reasoning (PydanticAI 2.x)
 
-Synapse 2.0 implements a decoupled, dual-tier LLM execution architecture powered by **PydanticAI 2.x**, isolating structural fast-path tasks from high-order reasoning:
+- **Fast Tier** (`gemini-4-hydrogen` default): Research Planner, Evidence Synthesizer, and Dossier Chat assistant.
+- **Reasoning Tier** (`gemini-4-carbon` default): Scientific Theorist and Adversarial Critic.
+- **Resilience:** Calls are wrapped in `tenacity` exponential-backoff retries (`429`, `500`, `502`, `503`, `504`, `TimeoutError`) with a 60-second `asyncio.wait_for()` timeout and structlog/error secret redaction.
 
-- **Fast Tier** (`gemini-4-hydrogen` default; `gemini-3.5-flash-lite` supported for dev): Handles structural query generation, domain classification, metadata extraction, and initial document synthesis with low latency.
-- **Reasoning Tier** (`gemini-4-carbon` default; `gemini-3.6-flash` / `gemini-3.8-flash` supported): Executes hypothesis generation, cross-domain analogy mapping, and rigorous adversarial critiques requiring extended context windows and deep reasoning.
-- **Resilience & Fault Tolerance:** All agent tool invocations and LLM calls are wrapped in `tenacity` exponential-backoff retry policies targeting transient provider errors (HTTP `429`, `500`, `502`, `503`, `504`, and `TimeoutError`). Each attempt is enforced by a hard 60-second `asyncio.wait_for()` timeout boundary.
+### Orchestration (LangGraph + Restart-Safe HITL)
 
-### Durable Cyclic Orchestration (LangGraph)
+The workflow runs as a cyclic LangGraph `StateGraph`:
+`START -> plan_research -> fetch_sources -> [optional HITL interrupt] -> ingest_and_retrieve -> synthesize_evidence -> generate_hypotheses -> verify_and_critique -> (prepare_refinement -> fetch_sources | finalize_report -> END)`.
 
-The core research pipeline is modeled as a stateful `StateGraph` executed within **LangGraph** and backed by an `AsyncPostgresSaver` checkpointer:
-
-- **Durable State Persistence:** Every state transition, tool execution payload, and intermediate artifact is serialized to PostgreSQL, enabling fault-tolerant resume across process crashes.
-- **Adversarial Correction Loops:** Automatically routes rejected reports back to synthesis nodes with explicit critic feedback until target scoring thresholds are achieved or max retries are exhausted.
-- **HITL Pause & Resume:** Implements an `awaiting_review` state interrupt allowing users to approve, adjust, or discard candidate literature before expensive full-text ingestion.
+LangGraph executes with an in-memory `MemorySaver` checkpointer (`worker.py`), paired with restart-safe PostgreSQL rehydration (`_hitl_snapshot` stored in `research_jobs.config_json` plus persisted `sources` rows) so paused HITL jobs survive worker restarts cleanly.
 
 ### Standalone MCP Research Tool Server
 
-External data gathering is decoupled into an independent, HTTP-based **Model Context Protocol (MCP)** server running in `packages/mcp-research-tools` on port `8003`:
+`packages/mcp-research-tools` exposes Streamable HTTP tools (`arxiv_search`, `semantic_scholar_search`, `openalex_search`, `web_search`, and optional `neo4j_readonly_query`) on port `8003` with Redis caching and optional `Bearer` token authentication (`MCP_AUTH_TOKEN`).
 
-- **Multi-Provider Integration:** Native adapters for ArXiv, Semantic Scholar, OpenAlex, and broad Web Search providers.
-- **Caching Layer:** Integrated Redis response caching prevents redundant upstream API calls and respects provider rate limits.
+### Hybrid RAG & Optional PDF Parsing
 
-### Hybrid RAG + Full-Text PDF Parsing
-
-- **IBM Docling Parser:** Extracts complex multi-column PDFs into clean Markdown/JSON, preserving table structure and inline mathematical notation. Features local model pre-caching and an opt-in toggle in the user interface for rapid prototyping.
-- **Granular Embeddings:** Wraps text chunks into discrete Google GenAI `types.Content` objects before passing to `gemini-embedding-2` (768 dimensions), preventing multi-chunk vector collapse.
-- **Dual Engine Search:** Combines `pgvector` HNSW cosine similarity search with PostgreSQL `tsvector` GIN lexical search.
-- **Reciprocal Rank Fusion (RRF):** Merges dense and sparse search result sets using a deterministic rank fusion algorithm to ensure high recall without sacrificing precision.
+- **Default Safe Mode:** `allow_pdf_ingestion` defaults to `false` across UI, API, workflow, and worker, indexing source abstracts cleanly without heavy Docling memory usage.
+- **Opt-In Docling PDF Mode:** When enabled, SSRF-hardened downloads feed IBM Docling for structured section/page chunking with automatic abstract fallback on error.
+- **Embeddings:** Per-job `GeminiEmbeddingService` wraps each chunk in its own `types.Content` object for `gemini-embedding-2` (768 dims). Google BYOK keys are passed directly to embeddings; when neither a host `GEMINI_API_KEY` nor a Google BYOK key is set, ingestion and retrieval automatically fall back to PostgreSQL lexical `tsvector` search.
 
 ### Deterministic Citation Verification
 
-Rather than relying on LLM self-grading, Synapse 2.0 incorporates a pure-Python verification gate (`verification.py`):
+`app/agents/verification.py` audits generated synthesis and hypotheses directly against retrieved `RetrievedChunk` rows from PostgreSQL:
 
-- **Database Verification:** Extracts every inline chunk reference (`chunk_id`) and source identifier (`external_id`) from generated reports and queries PostgreSQL directly.
-- **Grounding Audit:** Checks text overlap, verifies entity presence, and validates that cited excerpts explicitly support the assertions made in the text. Reports containing ungrounded claims are automatically marked invalid and returned to the research cycle.
-
-### Non-Blocking Async Execution & Live SSE Workbench
-
-- **Asynchronous Engine:** Built on **FastAPI**, an **ARQ** Redis background worker, and **Redis Streams** to process multi-minute research tasks without blocking API responsiveness.
-- **Real-Time Streaming (SSE):** Event streams provide full execution traceability via standard SSE endpoints featuring `Last-Event-ID` support for automatic reconnects and zero event loss.
-- **Next.js Research Workbench:** An interactive dashboard featuring an auto-scrolling event timeline, HITL source approval panel, interactive citation-to-source highlighting, *Re-run*, *Edit & Re-run*, *Hide Failed* runs, and a single-click **+ New Mission** workspace.
-
----
-
-## System Architecture & Pipeline Flow
+- Verifies every cited `chunk_id` exists in the retrieved chunk set.
+- Verifies each citation's `external_id` matches the owning chunk's `external_id`.
+- Counts uncited findings and checks hypothesis `supporting_external_ids` against valid retrieved source IDs.
+- Overrides the LLM Critic to `passed=False` whenever citation integrity fails or `evidence_score < threshold`.
 
 ### System Architecture Diagram
 
 ```text
-+------------------------------------------------------------------------------------+
-|                                 NEXT.JS WORKBENCH                                  |
-|              (Interactive Control Panel, Live Timeline, Dynamic RAG)               |
-+------------------------------------------+-----------------------------------------+
-                                           |  HTTP / SSE (Port 3000 -> 8000)
-                                           v
-+------------------------------------------------------------------------------------+
-|                                  FASTAPI GATEWAY                                   |
-|                (Mission Control, SSE Dispatcher, Pipeline Trigger)                 |
-+------------------------------------------+-----------------------------------------+
-                                           |
-                                           v
-+------------------------------------------------------------------------------------+
-|                                 ARQ WORKER ENGINES                                 |
-|  +------------------------------------------------------------------------------+  |
-|  |                           LANGGRAPH ORCHESTRATION                            |  |
-|  |                                                                              |  |
-|  | [Plan] ---> [MCP Search] ---> [HITL Pause] ---> [Docling PDF Parsing]        |  |
-|  |                                                              |               |  |
-|  |                                                              v               |  |
-|  | [Verified Report] <--- [Critic] <--- [Theorize] <--- [Hybrid Vector/Lexical] |  |
-|  |                            |             ^                                   |  |
-|  |                            +- Rejection -+                                   |  |
-|  |                                                                              |  |
-|  +------------------------------------------------------------------------------+  |
-+------------+----------------------------+----------------------------+-------------+
-             |                            |                            |
-             v                            v                            v
-+--------------------------+ +--------------------------+ +--------------------------+
-| REDIS STREAMS            | | POSTGRESQL 16            | | MCP TOOLS SERVER         |
-| (SSE Event Pub/Sub       | | (pgvector/tsvector,      | | (Port 8003: ArXiv,       |
-| & Worker State)          | | AsyncPostgres)           | | OpenAlex, Web)           |
-+--------------------------+ +--------------------------+ +--------------------------+
++----------------------------------------------------------------------+
+|                          NEXT.JS 15 WORKBENCH                        |
+|      (Sample Dossiers, HITL Board, Matrix, Dossier Chat, Exports)    |
++-----------------------------------+----------------------------------+
+                                    |  HTTP / SSE (Port 3000 -> 8000)
+                                    v
++----------------------------------------------------------------------+
+|                            FASTAPI GATEWAY                           |
+|   (Session Guard, Dual Redis Quotas, BYOK Staging, SSE Streaming)    |
++-----------------------------------+----------------------------------+
+                                    |
+                                    v
++----------------------------------------------------------------------+
+|                          ARQ BACKGROUND WORKER                       |
+|  LangGraph StateGraph (MemorySaver + Postgres HITL Rehydration)      |
+|  Plan -> MCP Search -> [HITL Pause] -> RAG -> Synthesize ->          |
+|  Theorize -> Verify & Critic -> (Refine Loop | Finalize Report)      |
++-----------+-----------------------+-----------------------+----------+
+            |                       |                       |
+            v                       v                       v
++-----------------------+ +-------------------+ +----------------------+
+| REDIS 7               | | POSTGRESQL 16     | | MCP RESEARCH TOOLS   |
+| (ARQ Queue, Streams,  | | (pgvector HNSW,   | | (Internal Port 8003, |
+|  Lua Quotas, BYOK TTL)| |  tsvector GIN)    | |  ArXiv/S2/OA/Web)    |
++-----------------------+ +-------------------+ +----------------------+
 ```
-
-### End-to-End Pipeline Execution Flow
-
-1. **Mission Planning (Plan):** The Fast Tier Agent receives the research objective, decomposes it into structured domain queries, and constructs execution parameters.
-2. **Literature Discovery (MCP Search):** The orchestrator dispatches tools to the MCP server (port `8003`), querying ArXiv, Semantic Scholar, and OpenAlex. Results are cached in Redis.
-3. **Human-in-the-Loop Intercept (HITL Review):** If enabled, the execution enters `awaiting_review`. The pipeline yields control back to the UI, allowing the user to select, remove, or manually add document URLs.
-4. **Parsing & Hybrid Indexing (Hybrid RAG):** Approved documents are fetched and parsed via IBM Docling. Chunked text is converted to vectors via `gemini-embedding-2` and committed to PostgreSQL alongside `tsvector` document vectors.
-5. **Synthesis & Hypothesis Generation (Synthesize / Theorize):** The Fast Tier synthesizes core findings while the Reasoning Tier generates non-obvious hypotheses, generating strict citations for every factual statement.
-6. **Deterministic Verification (Verification Gate):** The `verification.py` engine extracts cited IDs and verifies them against raw database rows, asserting citation validity and text alignment.
-7. **Adversarial Critique Loop (Critic):** The Reasoning Tier audits the verified output for structural completeness, logical consistency, and empirical depth. If deficiencies are found, the state increments its retry counter and returns to the synthesis node with targeted instructions.
-8. **Final Delivery (Verified Report):** Upon passing verification and critique, the state locks, records final execution metrics, and dispatches the complete report to the workbench via SSE.
 
 ---
 
@@ -202,53 +161,70 @@ Rather than relying on LLM self-grading, Synapse 2.0 incorporates a pure-Python 
 
 | Layer | Technology | Role / Notes |
 | --- | --- | --- |
-| **Orchestration** | LangGraph | Stateful `StateGraph` execution, checkpointing, cyclic routing, and HITL pauses. |
-| **Agent Framework** | PydanticAI 2.x | Type-safe structured outputs, agent tool binding, and multi-model abstraction. |
-| **Tool Protocol** | MCP Python SDK | Model Context Protocol server delivering unified access to external search APIs. |
-| **LLM Engine** | Gemini 4 (Hydrogen & Carbon) | Hydrogen for low-latency planning/synthesis; Carbon for reasoning/critique. |
-| **Document Processing** | IBM Docling | Layout-aware PDF structure extraction, Markdown conversion, and table parsing. |
-| **Database & Search** | PostgreSQL 16 + `pgvector` + `tsvector` | Hybrid store combining HNSW vector cosine similarity and GIN lexical BM25-style search. |
-| **Async & Streaming** | Redis 7 + ARQ + Redis Streams | Job queueing, non-blocking execution, state caching, and SSE event streaming. |
-| **Backend API** | FastAPI | Async HTTP engine, SSE stream handlers, and mission management endpoints. |
-| **Frontend UI** | Next.js 14 + TypeScript | React Server Components, Tailwind CSS, real-time SSE stream renderer, and citation viewer. |
-| **Tooling & Test** | uv + Ruff + Pytest + Jest | Python package management, linting, formatting, and unit/integration/component testing suites. |
+| **Orchestration** | LangGraph | Cyclic `StateGraph` with `MemorySaver` + Postgres `_hitl_snapshot` rehydration. |
+| **Agent Framework** | PydanticAI 2.x | Structured outputs with isolated per-job BYOK provider instances. |
+| **Tool Protocol** | MCP Python SDK (v2) | Standalone Streamable HTTP server with optional `MCP_AUTH_TOKEN` bearer guard. |
+| **LLM & Embeddings** | Gemini 4 + `gemini-embedding-2` | Supports OpenAI/Anthropic for LLMs; Google key required for dense embeddings (lexical fallback otherwise). |
+| **Document Processing** | IBM Docling | Opt-in (`allow_pdf_ingestion=true`) layout-aware PDF parser with SSRF guards and abstract fallback. |
+| **Database & Search** | PostgreSQL 16 + `pgvector` + `tsvector` | Hybrid HNSW cosine + GIN lexical search fused with RRF. |
+| **Async & Streaming** | Redis 7 + ARQ + Redis Streams | Job queue, atomic Lua rate limiters, ephemeral BYOK handoff, durable SSE replay. |
+| **Backend API** | FastAPI | Non-blocking API, fail-closed owner checks, CORS exposing `Retry-After`. |
+| **Frontend UI** | Next.js 15 + React 19 + Tailwind v4 | Standalone Docker build, interactive `CitationDrawer`, exports, `/report/[id]`. |
+| **Tooling & Test** | uv + Ruff + Pytest + `tsx --test` | Python & TypeScript lint, typecheck, unit, and live-infra integration tests. |
 
 ---
 
 ## Repository Structure
 
 ```text
-synapse-2.0/
+Synapse/
 ├── apps/
-│   ├── api/                   # FastAPI Application & Orchestration Engine
+│   ├── api/                        # FastAPI gateway, ARQ worker & LangGraph engine
+│   │   ├── alembic/
+│   │   │   └── versions/           # 0001_initial_schema.py, 0002_v21_product_features.py
 │   │   ├── app/
-│   │   │   ├── agents/        # PydanticAI Agent definitions (Planner, Synthesizer, Critic)
-│   │   │   ├── core/          # Core configuration, database clients, and security
-│   │   │   ├── db/            # SQLAlchemy models, migrations, pgvector/tsvector schemas
-│   │   │   ├── graph/         # LangGraph StateGraph, nodes, edges, and checkpointers
-│   │   │   ├── services/      # Docling parser, embedding generator, RRF search engine
-│   │   │   ├── verification/  # Pure-Python deterministic citation verification engine
-│   │   │   └── main.py        # FastAPI entry point & SSE route handlers
-│   │   ├── tests/             # Pytest test suite (32 tests covering unit & integration)
-│   │   ├── alembic/           # Database migration scripts
-│   │   └── pyproject.toml     # Backend dependencies managed via uv
-│   └── web/                   # Next.js Workbench Application
-│       ├── app/               # App router, mission dashboards, SSE hooks
-│       ├── components/        # UI components (Timeline, CitationViewer, HITLPanel)
-│       ├── package.json       # Frontend dependencies
-│       └── tsconfig.json      # TypeScript configuration
+│   │   │   ├── agents/             # factory.py, schemas.py, verification.py
+│   │   │   ├── api/
+│   │   │   │   ├── routes/         # jobs.py, chat.py
+│   │   │   │   └── schemas.py      # Request/response Pydantic models
+│   │   │   ├── db/                 # models.py, session.py
+│   │   │   ├── graph/              # state.py, workflow.py
+│   │   │   ├── rag/                # embeddings.py, ingestion.py, retriever.py, schemas.py, store.py
+│   │   │   ├── services/           # event_bus.py, mcp_client.py, rate_limit.py
+│   │   │   ├── config.py
+│   │   │   ├── logging_config.py   # structlog setup + secret redactor
+│   │   │   ├── main.py             # FastAPI entrypoint
+│   │   │   └── worker.py           # ARQ worker + HITL rehydration
+│   │   ├── tests/                  # Pytest unit & live Postgres/Redis integration tests
+│   │   ├── Dockerfile
+│   │   └── pyproject.toml
+│   └── web/                        # Next.js 15 + React 19 + Tailwind v4 workbench
+│       ├── src/
+│       │   ├── app/                # layout.tsx, globals.css, page.tsx, report/[id]/page.tsx
+│       │   ├── components/         # SynapseWorkbench, JobLauncher, HitlApprovalPanel,
+│       │   │                       # LiveEventTimeline, ReportViewer, CitationDrawer,
+│       │   │                       # ComparisonMatrixTable, DossierChatPanel,
+│       │   │                       # ByokSettingsModal, PublicReportView, StatusBadge
+│       │   ├── hooks/              # useJobStream.ts (+ tests)
+│       │   ├── lib/                # api.ts, cn.ts, exampleReports.ts, exporters.ts,
+│       │   │                       # formatters.ts, session.ts (+ tests)
+│       │   └── types/              # synapse.ts
+│       ├── Dockerfile              # Multi-stage Next.js standalone build
+│       ├── next.config.ts
+│       └── package.json
 ├── packages/
-│   └── mcp-research-tools/    # Standalone HTTP Model Context Protocol Server
-│       ├── src/               # ArXiv, Semantic Scholar, OpenAlex, Web tool modules
-│       ├── server.py          # MCP Server running on port 8003
+│   └── mcp-research-tools/         # Standalone MCP research server
+│       ├── src/mcp_research_tools/ # server.py, config.py, cache.py, schemas.py, tools/
+│       ├── tests/                  # Pytest unit & live-Redis cache tests
+│       ├── Dockerfile
 │       └── pyproject.toml
 ├── infra/
-│   ├── docker-compose.yml     # Infrastructure services (PostgreSQL 16 pgvector + Redis 7)
-│   └── init-db.sql            # Database initialization scripts (extensions setup)
-├── .env.example               # Comprehensive environment template
-├── .gitignore                 # Global git exclusion rules
-├── ARCHITECTURE.md            # Deep-dive system architecture documentation
-└── README.md                  # Project documentation
+│   ├── docker-compose.yml          # Local dev Postgres (pgvector) + Redis
+│   └── docker-compose.prod.yml     # Self-hosted full stack (internal-only MCP + migrate service)
+├── .env.example
+├── .env.production.example
+├── .gitignore
+└── README.md
 ```
 
 ---
@@ -257,81 +233,58 @@ synapse-2.0/
 
 ### Prerequisites
 
-Ensure the following tools are installed on your system before proceeding:
+- **Python:** 3.12+
+- **Package Manager:** [`uv`](https://docs.astral.sh/uv/)
+- **Node.js:** 20+
+- **Docker:** Docker Desktop / Engine (for local Postgres + `pgvector` and Redis)
+- **LLM API Key:** `GEMINI_API_KEY` recommended (required for dense `pgvector` embeddings; `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` also work with lexical-only RAG fallback)
 
-- **Python:** 3.12 or higher
-- **Python Package Manager:** [`uv`](https://docs.astral.sh/uv/) (`pip install uv` or via system package manager)
-- **Node.js:** 20.0.0 or higher
-- **Container Runtime:** Docker Desktop or Podman
-- **API Key:** Google AI Studio `GEMINI_API_KEY` ([Get Key Here](https://aistudio.google.com/app/apikey))
+### Step 1: Environment & Local Infrastructure
 
-### Step 1: Environment & Infrastructure Configuration
+```bash
+git clone https://github.com/utsavsaxena2004/Synapse.git
+cd Synapse
+cp .env.example .env
+```
 
-1. Clone the repository and navigate to the project root:
+Edit `.env` with your local configuration (matching `infra/docker-compose.yml`):
 
-   ```bash
-   git clone https://github.com/your-org/synapse-2.0.git
-   cd synapse-2.0
-   ```
+```env
+GEMINI_API_KEY=your_actual_gemini_api_key_here
+DATABASE_URL=postgresql+asyncpg://synapse:synapse_dev_password@localhost:5432/synapse
+REDIS_URL=redis://localhost:6379/0
+MCP_SERVER_URL=http://localhost:8003/mcp
+```
 
-2. Copy the default environment template:
+Start PostgreSQL (`pgvector`) and Redis:
 
-   ```bash
-   cp .env.example .env
-   ```
+```bash
+docker compose -f infra/docker-compose.yml up -d
+```
 
-3. Open `.env` and enter your credentials:
+### Step 2: Install Dependencies & Run Migrations
 
-   ```env
-   GEMINI_API_KEY=your_actual_gemini_api_key_here
-   POSTGRES_SERVER=localhost
-   POSTGRES_PORT=5432
-   POSTGRES_DB=synapse
-   POSTGRES_USER=postgres
-   POSTGRES_PASSWORD=postgres
-   REDIS_URL=redis://localhost:6379/0
-   MCP_SERVER_URL=http://localhost:8003
-   ```
+```bash
+cd apps/api
+uv sync
+uv run alembic upgrade head
+```
 
-   > [!WARNING]
-   > Never commit your `.env` file. See [Security & Git Hygiene Notes](#security--git-hygiene-notes).
+*(Optional)* Pre-cache IBM Docling models if you plan to toggle full-text PDF parsing on:
 
-4. Spin up the infrastructure containers (PostgreSQL with `pgvector` and Redis 7):
-
-   ```bash
-   docker compose -f infra/docker-compose.yml up -d
-   ```
-
-### Step 2: Database Initialization & Model Pre-Caching
-
-1. Install backend dependencies using `uv`:
-
-   ```bash
-   cd apps/api
-   uv sync
-   ```
-
-2. Run Alembic migrations to construct database tables, vector indexes, and lexical text search indices:
-
-   ```bash
-   uv run alembic upgrade head
-   ```
-
-3. *(Optional)* Pre-cache local IBM Docling parsing models to avoid download delays during the initial run:
-
-   ```bash
-   uv run docling-tools models download
-   ```
+```bash
+uv run docling-tools models download
+```
 
 ### Step 3: Launch Services
 
-Launch the four core system processes in separate terminal windows (each starting from the project root).
+Run each service in a separate terminal from the repository root:
 
 **Terminal 1 — MCP Tool Server (Port 8003)**
 
 ```bash
 cd packages/mcp-research-tools
-uv run python server.py
+uv run synapse-mcp --transport streamable-http --host 127.0.0.1 --port 8003
 ```
 
 **Terminal 2 — ARQ Background Worker**
@@ -348,7 +301,7 @@ cd apps/api
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-**Terminal 4 — Next.js Research Workbench (Port 3000)**
+**Terminal 4 — Next.js Workbench (Port 3000)**
 
 ```bash
 cd apps/web
@@ -356,48 +309,48 @@ npm install
 npm run dev
 ```
 
-### Step 4: Run a Test Research Mission
+### Step 4: Run a Research Mission
 
-1. Open your browser and navigate to <http://localhost:3000>.
-2. Enter a research objective (e.g., *"Investigate quantum coherence preservation in topological qubits using active error correction"*).
-3. Select an execution profile (toggle **Enable HITL** to manually inspect candidates, or **Opt-in Fast PDF** for accelerated document ingestion).
-4. Click **Start Research Mission**.
-5. Observe real-time state transitions, step through HITL approvals, view the automated citation verification output, and inspect the final structured synthesis document.
+1. Open <http://localhost:3000>.
+2. Explore a pre-loaded sample dossier immediately, or enter a research question.
+3. Optionally toggle **Pause for HITL source review**, or expand **Advanced Settings** to adjust loops, paper count, Critic gate, or **Docling full-text PDF parsing (high RAM)**.
+4. Click **Launch Research**.
 
 ---
 
 ## Cloud Deployment Guide
 
-Synapse v2.1 can be deployed either via managed cloud services (recommended low-ops path) or self-hosted via `infra/docker-compose.prod.yml`.
-
 ### Option A: Managed Cloud Stack (Vercel + Neon + Upstash + Railway/Render)
 
 1. **PostgreSQL + `pgvector` (Neon or Supabase):**
-   - Provision a Postgres 16 database and enable `pgvector`: `CREATE EXTENSION IF NOT EXISTS vector;`
+   - Create a Postgres 16 database and enable `pgvector`: `CREATE EXTENSION IF NOT EXISTS vector;`
    - Copy the async SQLAlchemy DSN: `postgresql+asyncpg://USER:PASS@HOST/DB?ssl=require`
 2. **Redis 7 (Upstash Redis):**
-   - Provision a Redis database and copy the TLS URL (`rediss://...`).
+   - Provision Redis and copy the TLS URL (`rediss://...`).
 3. **Standalone MCP Tool Server (Railway or Render):**
-   - Root directory: `packages/mcp-research-tools` (uses `packages/mcp-research-tools/Dockerfile`)
-   - Env vars: `REDIS_URL`, optional `SERPER_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`
-   - Expose port `8003`; note the public URL (e.g. `https://mcp.synapse.example.com/mcp`).
+   - Root directory: `packages/mcp-research-tools` (`packages/mcp-research-tools/Dockerfile`)
+   - **Security:** If exposed over a public URL across cloud hosts, set a strong random `MCP_AUTH_TOKEN` on the MCP server, API, and worker (otherwise keep it strictly on a private network).
+   - If Neo4j is enabled, use a dedicated read-only Neo4j database user.
+   - Env vars: `REDIS_URL`, `MCP_AUTH_TOKEN`, optional `SERPER_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY`.
+   - Public URL (if cross-host): `https://mcp.synapse.example.com/mcp`.
 4. **FastAPI Gateway Service (Railway or Render):**
-   - Root directory: `apps/api` (uses `apps/api/Dockerfile`)
-   - Run migration once (or as release command): `alembic upgrade head`
-   - Env vars: see `.env.production.example` (`APP_ENV=production`, `DATABASE_URL`, `REDIS_URL`, `MCP_SERVER_URL`, `CORS_ORIGINS=https://<your-vercel-app>.vercel.app`, `FREE_DAILY_JOB_LIMIT=3`, and at least one host LLM key).
+   - Root directory: `apps/api` (`apps/api/Dockerfile`)
+   - Release / migration command (run once per release, not inside horizontally scaled web replicas): `alembic upgrade head`
+   - Env vars: see `.env.production.example` (`APP_ENV=production`, `DATABASE_URL`, `REDIS_URL`, `MCP_SERVER_URL`, `MCP_AUTH_TOKEN`, `CORS_ORIGINS`, `TRUST_PROXY_HEADERS=true` when behind a trusted proxy, `FREE_DAILY_JOB_LIMIT`, `FREE_DAILY_CHAT_LIMIT`, and LLM keys — set `GEMINI_API_KEY` for dense `pgvector` embeddings; without it, Synapse falls back to lexical-only retrieval).
    - Healthcheck path: `/health`.
 5. **ARQ Background Worker Service (Railway or Render):**
-   - Same image/directory as API (`apps/api/Dockerfile`) and same env vars.
-   - Override start command to: `arq app.worker.WorkerSettings`
+   - Same image/env vars as API; override start command to `arq app.worker.WorkerSettings`.
 6. **Next.js Workbench (Vercel):**
    - Root directory: `apps/web`
-   - Set `NEXT_PUBLIC_API_BASE_URL=https://<your-api-host>` so browser SSE streams connect directly to FastAPI without serverless proxy buffering.
+   - Set `NEXT_PUBLIC_API_BASE_URL=https://<your-api-host>` at build time so SSE connects directly to FastAPI without serverless proxy buffering.
 
 ### Option B: Self-Hosted Docker Compose
 
+`infra/docker-compose.prod.yml` keeps `mcp-research-tools` strictly on the internal Docker network (not published to host ports) and runs Alembic via a dedicated one-shot `migrate` service before `api` and `worker` start:
+
 ```bash
 cp .env.production.example .env.production
-# Edit .env.production with strong POSTGRES_PASSWORD and LLM API key(s)
+# Set a URL-safe POSTGRES_PASSWORD (avoid raw @ : / # %), NEXT_PUBLIC_API_BASE_URL, and LLM keys.
 docker compose -f infra/docker-compose.prod.yml --env-file .env.production up -d --build
 ```
 
@@ -408,11 +361,11 @@ docker compose -f infra/docker-compose.prod.yml --env-file .env.production up -d
 ### Backend Verification (Python Suite)
 
 ```bash
-# FastAPI + Worker + RAG + v2.1 API tests (requires Postgres + Redis for integration tests)
+# FastAPI + Worker + RAG + v2.1 security & API tests (Postgres + Redis for live integration tests)
 cd apps/api
 APP_ENV=test uv run alembic upgrade head
 APP_ENV=test uv run pytest -v
-uv run ruff check app/api/routes/chat.py app/api/routes/jobs.py app/services/rate_limit.py tests/test_phase6_v21_features.py
+uv run ruff check .
 
 # Standalone MCP server tests
 cd ../../packages/mcp-research-tools
@@ -424,32 +377,16 @@ uv run pytest -v
 ```bash
 cd apps/web
 npm run typecheck
-npm test          # 15 unit tests via tsx --test
+npm test
 npm run build
 ```
 
 ---
 
-## Engineering Challenges & Hardening Highlights
-
-During the development of Synapse 2.0, several complex integration challenges were solved to achieve production resilience:
-
-- **PydanticAI 2.x Model Invocation Patterns:** Standardized model string identifiers across all agents using explicit `google:` prefixes (`google:gemini-4-hydrogen`) and refactored token usage parsing to conform to the updated `.usage` object properties.
-- **Vector Collapsing Mitigation in `gemini-embedding-2`:** Discovered that multi-chunk list inputs to the embedding API were aggregating into single mean vectors. Resolved by explicitly wrapping each text chunk inside individual `types.Content` structures, ensuring 1:1 vector generation integrity across large document batches.
-- **Gemini Free-Tier Capacity Spikes:** Mitigated upstream `503 Service Unavailable` errors during high-load periods by decorating all LLM calls with `tenacity` exponential backoff strategies combined with strict 60-second execution boundaries via `asyncio.wait_for()`.
-- **Docling Execution Acceleration:** Addressed high initial PDF parsing latencies by implementing a local model pre-caching mechanism and adding an opt-in toggle within the Next.js workbench UI to select between lightweight text extraction and full layout-aware PDF reconstruction.
-- **Test Environment Isolation:** Corrected state leakage in `test_phase1.py` by implementing isolated transaction rollbacks and dynamic database fixture resets between test runs.
-- **Workbench UX Resilience:** Upgraded the Next.js stream client to support seamless reconnection, dynamic auto-scrolling log streams, inline retry handlers, and citation-to-source side-by-side highlighting.
-
-For detailed root-cause analyses and code fixes, refer to the companion document: *Synapse 2.0 — Engineering Challenges, Errors & Resolutions Log*.
-
----
-
 ## Security & Git Hygiene Notes
 
-Maintainers and contributors must strictly follow these security practices:
-
-- **Environment Variables:** Never commit `.env` or `.env.production` files or exposed credentials to source control. Copy from `.env.example` or `.env.production.example`.
-- **BYOK Isolation:** User-supplied API keys (`X-Synapse-LLM-Key`) are held only in browser `localStorage`, transferred to the worker via short-TTL delete-on-read Redis entries (`synapse:byok:{job_id}`), instantiated via per-job PydanticAI providers without mutating `os.environ`, and never stored in PostgreSQL or logs.
-- **Secret Management:** Production deployments must source host credentials from secure stores such as platform secrets, AWS Secrets Manager, HashiCorp Vault, or GCP Secret Manager.
-- **Credential Rotation:** If an API key is accidentally exposed during local testing, revoke and rotate the secret immediately before pushing code to public repositories.
+- **Secrets & Environment Files:** Never commit `.env` or `.env.production`. Copy templates from `.env.example` or `.env.production.example`.
+- **Owner Isolation:** `X-Synapse-Session-Id` is a lightweight anonymous isolation header enforced fail-closed (`404` on missing or mismatched owners). Deployments requiring strong multi-tenant confidentiality should replace it with server-signed `HttpOnly` session cookies or authenticated user tokens.
+- **BYOK Isolation:** User-supplied API keys (`X-Synapse-LLM-Key`) stay in browser `sessionStorage` by default (optional `localStorage` opt-in). Research jobs and HITL resumes pass keys via short-TTL delete-on-read Redis entries (`synapse:byok:{job_id}`); dossier chat sends the key directly in the HTTPS header per request. Keys are instantiated per job without mutating `os.environ`, redacted from error logs/messages, and never stored in PostgreSQL.
+- **MCP & Neo4j Hardening:** Never expose `mcp-research-tools` publicly without `MCP_AUTH_TOKEN`. When enabling Neo4j, configure a dedicated read-only Neo4j database user.
+- **Credential Rotation:** Rotate any accidentally exposed API key immediately.

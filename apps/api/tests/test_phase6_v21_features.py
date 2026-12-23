@@ -79,6 +79,11 @@ async def v21_env() -> AsyncGenerator[dict[str, Any], None]:
                     if job is not None:
                         await session.delete(job)
                         await session.commit()
+            stale_rl = [
+                k async for k in redis_client.scan_iter(match="synapse:ratelimit:*ip:127.0.0.1*")
+            ]
+            if stale_rl:
+                await redis_client.delete(*stale_rl)
             await redis_client.aclose()
             await engine.dispose()
 
@@ -494,7 +499,11 @@ async def test_session_scoping_rate_limiting_and_ephemeral_byok(
             )
         ).status_code == 404
     finally:
-        await redis_client.delete(rl_key_a)
+        await redis_client.delete(
+            rl_key_a,
+            rate_limit_redis_key("ip:127.0.0.1", day_str, bucket="jobs"),
+            rate_limit_redis_key("ip:127.0.0.1", day_str, bucket="byok_jobs"),
+        )
         get_settings.cache_clear()
 
 
@@ -503,8 +512,20 @@ def test_build_model_with_api_key_does_not_mutate_env(monkeypatch: pytest.Monkey
 
     from app.agents.factory import build_model_with_api_key
 
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    google_model = build_model_with_api_key(
+        "gemini-4-hydrogen",
+        provider="google",
+        api_key="AIzaSyIsolatedTestKey1234567890",
+        tier="fast",
+    )
+    assert "gemini" in str(google_model.model_name).lower()
+    assert "GOOGLE_API_KEY" not in os.environ
+    assert "GEMINI_API_KEY" not in os.environ
 
     openai_model = build_model_with_api_key(
         "gemini-4-hydrogen",
@@ -523,3 +544,333 @@ def test_build_model_with_api_key_does_not_mutate_env(monkeypatch: pytest.Monkey
     )
     assert "claude-sonnet-4-5" in str(anthropic_model.model_name)
     assert "ANTHROPIC_API_KEY" not in os.environ
+
+
+def test_redact_secrets_strips_provider_and_custom_tokens() -> None:
+    from app.logging_config import redact_secrets
+
+    sample = (
+        "auth failed key=AIzaSySecretGoogleKey123456789 "
+        "openai=sk-proj1234567890abcdef "
+        "hdr='Bearer my-super-secret-token-xyz' "
+        "raw=custom-user-secret-99"
+    )
+    redacted = redact_secrets(sample, extra_secrets=("custom-user-secret-99",))
+    assert "AIzaSySecretGoogleKey123456789" not in redacted
+    assert "sk-proj1234567890abcdef" not in redacted
+    assert "my-super-secret-token-xyz" not in redacted
+    assert "custom-user-secret-99" not in redacted
+
+
+async def test_fail_closed_owner_auth_and_non_test_listing(
+    v21_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.config import get_settings
+
+    client: httpx.AsyncClient = v21_env["client"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+
+    owner = f"owner-{uuid.uuid4().hex[:12]}"
+    other = f"other-{uuid.uuid4().hex[:12]}"
+    owned_id = v21_env["track"](uuid.uuid4())
+    unowned_id = v21_env["track"](uuid.uuid4())
+
+    async with session_factory() as session:
+        session.add_all(
+            [
+                ResearchJob(
+                    id=owned_id,
+                    topic="Private Owned Job",
+                    status=JobStatus.COMPLETED,
+                    owner_id=owner,
+                    config_json={},
+                ),
+                ResearchJob(
+                    id=unowned_id,
+                    topic="Legacy Unowned Job",
+                    status=JobStatus.RUNNING,
+                    owner_id=None,
+                    config_json={},
+                ),
+            ]
+        )
+        await session.commit()
+
+    # Malformed session header rejected with 422
+    assert (
+        await client.get(f"/api/v1/jobs/{owned_id}", headers={"X-Synapse-Session-Id": "x"})
+    ).status_code == 422
+
+    # Missing header AND wrong session must both receive 404 across all 7 job-scoped endpoints
+    endpoints = [
+        ("GET", f"/api/v1/jobs/{owned_id}", None),
+        ("GET", f"/api/v1/jobs/{owned_id}/events", None),
+        ("GET", f"/api/v1/jobs/{owned_id}/stream", None),
+        (
+            "POST",
+            f"/api/v1/jobs/{owned_id}/approve-sources",
+            {"approved_external_ids": ["arxiv:1"]},
+        ),
+        ("PATCH", f"/api/v1/jobs/{owned_id}/visibility", {"is_public": True}),
+        ("GET", f"/api/v1/jobs/{owned_id}/chat", None),
+        ("POST", f"/api/v1/jobs/{owned_id}/chat", {"question": "Leak test?"}),
+    ]
+    for headers in ({}, {"X-Synapse-Session-Id": other}):
+        for method, path, body in endpoints:
+            resp = await client.request(method, path, headers=headers, json=body)
+            assert resp.status_code == 404, (
+                f"{method} {path} headers={headers} -> {resp.status_code}"
+            )
+
+    # Incomplete job visibility toggle rejected with 409
+    assert (
+        await client.patch(
+            f"/api/v1/jobs/{unowned_id}/visibility",
+            json={"is_public": True},
+        )
+    ).status_code == 409
+
+    # Staging & production hide unowned jobs and return empty list when header is omitted
+    for env_name in ("staging", "production"):
+        monkeypatch.setenv("APP_ENV", env_name)
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-env-validation")
+        get_settings.cache_clear()
+        try:
+            list_resp = await client.get("/api/v1/jobs")
+            assert list_resp.status_code == 200
+            assert list_resp.json()["items"] == []
+            assert (await client.get(f"/api/v1/jobs/{unowned_id}")).status_code == 404
+        finally:
+            get_settings.cache_clear()
+
+
+async def test_quota_rotation_blocked_hitl_byok_enforced_and_enqueue_cleanup(
+    v21_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.config import get_settings
+    from app.services.rate_limit import byok_redis_key, rate_limit_redis_key
+
+    client: httpx.AsyncClient = v21_env["client"]
+    redis_client: redis.Redis = v21_env["redis"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+    arq_pool = v21_env["arq_pool"]
+
+    monkeypatch.setenv("FREE_DAILY_JOB_LIMIT", "2")
+    get_settings.cache_clear()
+
+    day_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    s1 = f"rot-1-{uuid.uuid4().hex[:10]}"
+    s2 = f"rot-2-{uuid.uuid4().hex[:10]}"
+    s3 = f"rot-3-{uuid.uuid4().hex[:10]}"
+
+    try:
+        # Rotating session IDs from the same client IP must still hit IP quota limit
+        r1 = await client.post(
+            "/api/v1/jobs",
+            headers={"X-Synapse-Session-Id": s1},
+            json={"topic": "Rotation test one"},
+        )
+        r2 = await client.post(
+            "/api/v1/jobs",
+            headers={"X-Synapse-Session-Id": s2},
+            json={"topic": "Rotation test two"},
+        )
+        assert r1.status_code == 202
+        assert r2.status_code == 202
+        v21_env["track"](r1.json()["id"])
+        v21_env["track"](r2.json()["id"])
+
+        r3 = await client.post(
+            "/api/v1/jobs",
+            headers={"X-Synapse-Session-Id": s3},
+            json={"topic": "Rotation bypass attempt"},
+        )
+        assert r3.status_code == 429
+        assert int(r3.headers["retry-after"]) > 0
+
+        # HITL job created with BYOK must reject free resume without BYOK key (402)
+        hitl_id = v21_env["track"](uuid.uuid4())
+        async with session_factory() as session:
+            session.add(
+                ResearchJob(
+                    id=hitl_id,
+                    topic="BYOK HITL Job",
+                    status=JobStatus.AWAITING_REVIEW,
+                    owner_id=s1,
+                    config_json={"enable_hitl_review": True, "requires_byok": True},
+                )
+            )
+            session.add(
+                Source(
+                    job_id=hitl_id,
+                    external_id="arxiv:2601.10000",
+                    source_type=SourceType.ARXIV,
+                    title="Test Paper",
+                    authors=["A. Author"],
+                    published_year=2026,
+                    url="https://arxiv.org/abs/2601.10000",
+                    approved_by_user=True,
+                )
+            )
+            await session.commit()
+
+        free_resume = await client.post(
+            f"/api/v1/jobs/{hitl_id}/approve-sources",
+            headers={"X-Synapse-Session-Id": s1},
+            json={"approved_external_ids": ["arxiv:2601.10000"]},
+        )
+        assert free_resume.status_code == 402
+
+        # Enqueue failure deletes staged BYOK key and does not leak it
+        orig_enqueue = arq_pool.enqueue_job
+
+        async def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("ARQ queue down")
+
+        arq_pool.enqueue_job = _boom
+        try:
+            fail_resp = await client.post(
+                "/api/v1/jobs",
+                headers={
+                    "X-Synapse-Session-Id": s1,
+                    "X-Synapse-LLM-Provider": "openai",
+                    "X-Synapse-LLM-Key": "sk-cleanup-check-secret-1234",
+                },
+                json={"topic": "Enqueue failure cleanup test"},
+            )
+            assert fail_resp.status_code == 503
+            # Verify no lingering synapse:byok:* keys exist in Redis
+            byok_keys = [k async for k in redis_client.scan_iter(match="synapse:byok:*")]
+            for k in byok_keys:
+                assert await redis_client.exists(byok_redis_key(k.split(":")[-1])) == 0
+        finally:
+            arq_pool.enqueue_job = orig_enqueue
+    finally:
+        await redis_client.delete(
+            rate_limit_redis_key("ip:127.0.0.1", day_str, bucket="jobs"),
+            rate_limit_redis_key("ip:127.0.0.1", day_str, bucket="byok_jobs"),
+            rate_limit_redis_key(f"session:{s1}", day_str, bucket="jobs"),
+            rate_limit_redis_key(f"session:{s2}", day_str, bucket="jobs"),
+            rate_limit_redis_key(f"session:{s3}", day_str, bucket="jobs"),
+        )
+        get_settings.cache_clear()
+
+
+async def test_chat_rate_limit_unverified_warning_and_cost_update(
+    v21_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+    from decimal import Decimal
+
+    from app.agents.schemas import CitationRef, DossierChatAnswer
+    from app.api.routes.chat import get_chat_agent, get_chat_retriever
+    from app.config import get_settings
+    from app.rag.schemas import HybridSearchQuery, HybridSearchResponse
+    from app.services.rate_limit import rate_limit_redis_key
+
+    app = v21_env["app"]
+    client: httpx.AsyncClient = v21_env["client"]
+    redis_client: redis.Redis = v21_env["redis"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+
+    monkeypatch.setenv("FREE_DAILY_CHAT_LIMIT", "1")
+    get_settings.cache_clear()
+
+    day_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    sess = f"chat-{uuid.uuid4().hex[:12]}"
+    job_id = v21_env["track"](uuid.uuid4())
+
+    async with session_factory() as session:
+        session.add(
+            ResearchJob(
+                id=job_id,
+                topic="Chat Limit Test",
+                status=JobStatus.COMPLETED,
+                owner_id=sess,
+                total_tokens=0,
+                estimated_cost_usd=Decimal("0"),
+                config_json={},
+            )
+        )
+        await session.commit()
+
+    class _EmptyRetriever:
+        async def search(
+            self,
+            _session: AsyncSession,
+            params: HybridSearchQuery,
+        ) -> HybridSearchResponse:
+            return HybridSearchResponse(
+                job_id=params.job_id,
+                query=params.query,
+                total_returned=0,
+                latency_ms=1.0,
+                chunks=[],
+            )
+
+    class _HallucinatingAgent:
+        async def answer_followup(
+            self,
+            *,
+            topic: str,
+            question: str,
+            chunks: list[Any],
+            history: list[dict[str, str]] | None = None,
+        ) -> tuple[DossierChatAnswer, int]:
+            return (
+                DossierChatAnswer(
+                    answer="Claimed answer with bogus citation.",
+                    citations=[
+                        CitationRef(
+                            chunk_id=str(uuid.uuid4()),
+                            external_id="arxiv:fake",
+                            source_title="Ghost",
+                            supporting_quote="Fake quote.",
+                        )
+                    ],
+                    grounded=True,
+                ),
+                2000,
+            )
+
+    app.dependency_overrides[get_chat_retriever] = _EmptyRetriever
+    app.dependency_overrides[get_chat_agent] = _HallucinatingAgent
+
+    try:
+        r1 = await client.post(
+            f"/api/v1/jobs/{job_id}/chat",
+            headers={"X-Synapse-Session-Id": sess},
+            json={"question": "First chat turn"},
+        )
+        assert r1.status_code == 200
+        body = r1.json()
+        assert body["grounded"] is False
+        assert body["assistant_message"]["grounded"] is False
+        assert body["assistant_message"]["content"].startswith("Warning:")
+
+        async with session_factory() as session:
+            db_job = await session.get(ResearchJob, job_id)
+            assert db_job is not None
+            assert db_job.total_tokens == 2000
+            assert db_job.estimated_cost_usd > Decimal("0")
+
+        # Second chat turn exceeds FREE_DAILY_CHAT_LIMIT=1
+        r2 = await client.post(
+            f"/api/v1/jobs/{job_id}/chat",
+            headers={"X-Synapse-Session-Id": sess},
+            json={"question": "Second chat turn"},
+        )
+        assert r2.status_code == 429
+        assert int(r2.headers["retry-after"]) > 0
+    finally:
+        await redis_client.delete(
+            rate_limit_redis_key("ip:127.0.0.1", day_str, bucket="chat"),
+            rate_limit_redis_key(f"session:{sess}", day_str, bucket="chat"),
+        )
+        get_settings.cache_clear()
+

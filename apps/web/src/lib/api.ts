@@ -8,6 +8,7 @@ import type {
   JobEventListResponse,
   JobListResponse,
   JobStatus,
+  JobVisibilityResponse,
   QuotaStatus,
 } from "../types/synapse";
 import { buildSynapseHeaders } from "./session";
@@ -15,12 +16,14 @@ import { buildSynapseHeaders } from "./session";
 export class SynapseApiError extends Error {
   readonly status: number;
   readonly detail: string;
+  readonly retryAfter?: number;
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, retryAfter?: number) {
     super(detail || `Request failed with HTTP ${status}`);
     this.name = "SynapseApiError";
     this.status = status;
     this.detail = detail;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -51,7 +54,7 @@ async function requestJson<T>(
   path: string,
   init: RequestInit = {},
   baseUrl?: string,
-  options?: { includeByok?: boolean },
+  options?: { includeByok?: boolean; skipSession?: boolean },
 ): Promise<T> {
   const base = resolveApiBaseUrl(baseUrl);
   const target = base ? `${base}${path}` : path;
@@ -60,7 +63,10 @@ async function requestJson<T>(
     ...init,
     headers: {
       "Content-Type": "application/json",
-      ...buildSynapseHeaders({ includeByok: options?.includeByok }),
+      ...buildSynapseHeaders({
+        includeByok: options?.includeByok,
+        skipSession: options?.skipSession,
+      }),
       ...(init.headers ?? {}),
     },
     cache: "no-store",
@@ -78,7 +84,10 @@ async function requestJson<T>(
     } catch {
       // Keep statusText fallback when response body is not JSON
     }
-    throw new SynapseApiError(response.status, detail);
+    const retryAfterRaw = response.headers.get("Retry-After");
+    const parsedRetry = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+    const retryAfter = Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : undefined;
+    throw new SynapseApiError(response.status, detail, retryAfter);
   }
 
   return (await response.json()) as T;
@@ -163,12 +172,8 @@ export function toggleJobVisibility(
   jobId: string,
   isPublic: boolean,
   baseUrl?: string,
-): Promise<{ job_id: string; is_public: boolean; public_url: string | null }> {
-  return requestJson<{
-    job_id: string;
-    is_public: boolean;
-    public_url: string | null;
-  }>(
+): Promise<JobVisibilityResponse> {
+  return requestJson<JobVisibilityResponse>(
     `/api/v1/jobs/${encodeURIComponent(jobId)}/visibility`,
     {
       method: "PATCH",
@@ -186,6 +191,7 @@ export function getPublicReport(
     `/api/v1/public/reports/${encodeURIComponent(jobId)}`,
     { method: "GET" },
     baseUrl,
+    { skipSession: true },
   );
 }
 

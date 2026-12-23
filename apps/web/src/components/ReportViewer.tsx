@@ -21,7 +21,7 @@ import {
   Table2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -45,6 +45,7 @@ import {
   formatPercent,
   formatScore,
   formatUsd,
+  safeHttpUrl,
 } from "@/lib/formatters";
 import type { CitationRef, JobDetail } from "@/types/synapse";
 
@@ -76,12 +77,21 @@ export function ReportViewer({
   const [shareBusy, setShareBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
+  const copyLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setActiveTab("dossier");
     setSelectedCitation(null);
     setShareError(null);
   }, [job.id]);
+
+  useEffect(() => {
+    return () => {
+      if (copyLinkTimerRef.current !== null) {
+        clearTimeout(copyLinkTimerRef.current);
+      }
+    };
+  }, []);
 
   const report = job.final_report;
   const sourceIndex = buildSourceIndex(job.sources);
@@ -131,7 +141,13 @@ export function ReportViewer({
     try {
       await navigator.clipboard.writeText(absoluteUrl);
       setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
+      if (copyLinkTimerRef.current !== null) {
+        clearTimeout(copyLinkTimerRef.current);
+      }
+      copyLinkTimerRef.current = setTimeout(() => {
+        copyLinkTimerRef.current = null;
+        setCopiedLink(false);
+      }, 2000);
     } catch {
       setShareError(`Copy this URL: ${absoluteUrl}`);
     }
@@ -401,7 +417,7 @@ export function ReportViewer({
       </div>
 
       {/* Tab Content: Executive Dossier */}
-      {activeTab === "dossier" && (
+      <div className={activeTab === "dossier" ? "block" : "hidden print:block"}>
         <>
           {report ? (
             <div className="space-y-6">
@@ -623,16 +639,18 @@ export function ReportViewer({
             </p>
           )}
         </>
-      )}
+      </div>
 
       {/* Tab Content: Comparison Matrix */}
       {activeTab === "matrix" && (
-        <ComparisonMatrixTable
-          topic={job.topic}
-          rows={matrixRows}
-          sourceIndex={sourceIndex}
-          onInspectSource={openExternalSource}
-        />
+        <div className="print:mt-6">
+          <ComparisonMatrixTable
+            topic={job.topic}
+            rows={matrixRows}
+            sourceIndex={sourceIndex}
+            onInspectSource={openExternalSource}
+          />
+        </div>
       )}
 
       {/* Tab Content: Sources */}
@@ -647,6 +665,8 @@ export function ReportViewer({
               {job.sources.map((src) => {
                 const isHighlighted =
                   selectedCitation?.externalId === src.external_id;
+                const safePaperUrl = safeHttpUrl(src.url);
+                const safePdfUrl = safeHttpUrl(src.pdf_url);
                 return (
                   <div
                     key={src.id}
@@ -695,19 +715,21 @@ export function ReportViewer({
                       {src.title}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-xs">
-                      <a
-                        href={src.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
-                      >
-                        Paper <ExternalLink className="h-3 w-3" />
-                      </a>
-                      {src.pdf_url && (
+                      {safePaperUrl && (
                         <a
-                          href={src.pdf_url}
+                          href={safePaperUrl}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-cyan-400 hover:underline"
+                        >
+                          Paper <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {safePdfUrl && (
+                        <a
+                          href={safePdfUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-slate-300 hover:text-cyan-300 hover:underline"
                         >
                           PDF <ExternalLink className="h-3 w-3" />
@@ -731,7 +753,9 @@ export function ReportViewer({
 
       {/* Tab Content: Ask Dossier */}
       {activeTab === "chat" && (
-        <DossierChatPanel jobId={job.id} onInspectCitation={openCitation} />
+        <div className="print:hidden">
+          <DossierChatPanel jobId={job.id} onInspectCitation={openCitation} />
+        </div>
       )}
 
       <CitationDrawer

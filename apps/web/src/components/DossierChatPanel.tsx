@@ -39,18 +39,26 @@ export function DossierChatPanel({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeJobIdRef = useRef<string>(jobId);
+  const requestSeqRef = useRef<number>(0);
 
   useEffect(() => {
+    activeJobIdRef.current = jobId;
+    requestSeqRef.current += 1;
     let active = true;
     setLoadingHistory(true);
+    setSending(false);
     setError(null);
+    setMessages([]);
 
     void (async () => {
       try {
         const res = await getJobChatHistory(jobId);
-        if (active) setMessages(res.messages);
+        if (active && activeJobIdRef.current === jobId) {
+          setMessages(res.messages);
+        }
       } catch (err) {
-        if (active) {
+        if (active && activeJobIdRef.current === jobId) {
           setError(
             err instanceof SynapseApiError
               ? err.detail
@@ -58,7 +66,9 @@ export function DossierChatPanel({
           );
         }
       } finally {
-        if (active) setLoadingHistory(false);
+        if (active && activeJobIdRef.current === jobId) {
+          setLoadingHistory(false);
+        }
       }
     })();
 
@@ -74,28 +84,40 @@ export function DossierChatPanel({
   async function submitQuestion(text: string) {
     const cleaned = text.trim();
     if (cleaned.length < 2 || sending) return;
+    const reqJobId = jobId;
+    const reqSeq = ++requestSeqRef.current;
     setSending(true);
     setError(null);
     setQuestion("");
 
     try {
-      const turn = await sendJobChatMessage(jobId, cleaned);
+      const turn = await sendJobChatMessage(reqJobId, cleaned);
+      if (activeJobIdRef.current !== reqJobId || requestSeqRef.current !== reqSeq) {
+        return;
+      }
       setMessages((prev) => [
         ...prev,
         turn.user_message,
         turn.assistant_message,
       ]);
     } catch (err) {
+      if (activeJobIdRef.current !== reqJobId || requestSeqRef.current !== reqSeq) {
+        return;
+      }
       setQuestion(cleaned);
       setError(
         err instanceof SynapseApiError
-          ? err.detail
+          ? err.retryAfter
+            ? `${err.detail} (Retry in ~${err.retryAfter}s.)`
+            : err.detail
           : err instanceof Error
             ? err.message
             : "Could not send follow-up question.",
       );
     } finally {
-      setSending(false);
+      if (activeJobIdRef.current === reqJobId && requestSeqRef.current === reqSeq) {
+        setSending(false);
+      }
     }
   }
 
@@ -151,6 +173,9 @@ export function DossierChatPanel({
         ) : (
           messages.map((msg) => {
             const isUser = msg.role === "user";
+            const isUnverified =
+              !isUser &&
+              (msg.grounded === false || !msg.citations || msg.citations.length === 0);
             return (
               <div
                 key={msg.id}
@@ -183,7 +208,7 @@ export function DossierChatPanel({
                         </ReactMarkdown>
                       </div>
 
-                      {msg.citations && msg.citations.length > 0 ? (
+                      {msg.citations && msg.citations.length > 0 && (
                         <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-800/80 pt-2.5">
                           {msg.citations.map((cit, idx) => (
                             <button
@@ -197,10 +222,11 @@ export function DossierChatPanel({
                             </button>
                           ))}
                         </div>
-                      ) : (
+                      )}
+                      {isUnverified && (
                         <div className="mt-2.5 flex items-center gap-1.5 text-[11px] text-amber-300/90">
                           <AlertCircle className="h-3 w-3 shrink-0" />
-                          No verified chunk citations matched this answer.
+                          Response is unverified against approved chunk citations.
                         </div>
                       )}
                     </>

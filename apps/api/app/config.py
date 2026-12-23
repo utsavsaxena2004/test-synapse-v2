@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     serper_api_key: str | None = None
     semantic_scholar_api_key: str | None = None
     mcp_server_url: str = "http://localhost:8003/mcp"
+    mcp_auth_token: str | None = None
 
     # Databases & Cache
     database_url: str = (
@@ -50,11 +51,15 @@ class Settings(BaseSettings):
     neo4j_user: str = "neo4j"
     neo4j_password: str = "synapse_dev_password"
 
-    # Execution Guardrails
+    # Execution & Abuse Guardrails
     max_research_loops: int = Field(default=2, ge=0, le=5)
     max_papers_per_run: int = Field(default=8, ge=1, le=25)
     critic_pass_threshold: float = Field(default=7.5, ge=0.0, le=10.0)
     free_daily_job_limit: int = Field(default=3, ge=1, le=1000)
+    free_daily_chat_limit: int = Field(default=20, ge=1, le=5000)
+    byok_daily_job_limit: int = Field(default=30, ge=1, le=10000)
+    byok_daily_chat_limit: int = Field(default=120, ge=1, le=10000)
+    trust_proxy_headers: bool = False
 
     @property
     def cors_origins_list(self) -> list[str]:

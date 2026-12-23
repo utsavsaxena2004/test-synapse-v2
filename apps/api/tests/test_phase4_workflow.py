@@ -10,8 +10,8 @@ from app.agents.factory import PydanticAIAgentBundle, resolve_model_identifier
 from app.agents.schemas import (
     CitationRef,
     CitationVerificationReport,
-    CritiqueIssue,
     CriticVerdict,
+    CritiqueIssue,
     EvidenceFinding,
     Hypothesis,
     ResearchPlan,
@@ -49,7 +49,9 @@ class FakeMCPCaller:
                             "published_year": 2026,
                             "url": "https://arxiv.org/abs/2602.55555",
                             "pdf_url": "https://arxiv.org/pdf/2602.55555.pdf",
-                            "abstract": "Evaluates failure modes of fixed k=60 reciprocal rank fusion.",
+                            "abstract": (
+                                "Evaluates failure modes of fixed k=60 reciprocal rank fusion."
+                            ),
                         }
                     ],
                 }
@@ -144,13 +146,22 @@ class ScriptedAgentBundle:
         chunks: list[RetrievedChunk],
     ) -> tuple[SynthesisOutput, int]:
         top = chunks[0]
-        cited_chunk_id = "00000000-0000-0000-0000-000000000000" if self.hallucinate_citations else str(top.chunk_id)
+        cited_chunk_id = (
+            "00000000-0000-0000-0000-000000000000"
+            if self.hallucinate_citations
+            else str(top.chunk_id)
+        )
         return (
             SynthesisOutput(
-                executive_summary="Hybrid RAG combining pgvector and full-text search boosts recall.",
+                executive_summary=(
+                    "Hybrid RAG combining pgvector and full-text search boosts recall."
+                ),
                 findings=[
                     EvidenceFinding(
-                        claim="Combining dense and lexical search improves scientific retrieval recall.",
+                        claim=(
+                            "Combining dense and lexical search improves scientific "
+                            "retrieval recall."
+                        ),
                         citations=[
                             CitationRef(
                                 chunk_id=cited_chunk_id,
@@ -182,7 +193,10 @@ class ScriptedAgentBundle:
                 hypotheses=[
                     Hypothesis(
                         title="Adaptive RRF Tuning",
-                        statement="Query-adaptive RRF weights outperform fixed k=60 on technical queries.",
+                        statement=(
+                            "Query-adaptive RRF weights outperform fixed k=60 "
+                            "on technical queries."
+                        ),
                         rationale="Short technical acronyms need heavier lexical weighting.",
                         testable_prediction="Adaptive weighting increases nDCG@10 by at least 4%.",
                         supporting_external_ids=ext_ids,
@@ -277,7 +291,8 @@ async def test_mcp_client_fan_out_deduplicates_and_survives_partial_failure() ->
         max_total_sources=10,
     )
     titles = [s.title for s in sources]
-    assert len(sources) == 3  # 2 unique ArXiv papers + 1 web result; S2 duplicate dropped; OpenAlex error survived
+    # 2 unique ArXiv papers + 1 web result; S2 duplicate dropped; OpenAlex error survived
+    assert len(sources) == 3
     assert "Hybrid RAG with pgvector" in titles
     assert not any("Hybrid RAG with pgvector!" == t for t in titles)
 
@@ -318,7 +333,9 @@ async def test_workflow_self_corrects_on_low_critic_score_then_passes() -> None:
     assert emitted[-1] == "report_finalized"
 
 
-async def test_deterministic_citation_gate_overrides_lenient_critic_and_stops_at_max_loops() -> None:
+async def test_deterministic_citation_gate_overrides_lenient_critic_and_stops_at_max_loops() -> (
+    None
+):
     settings = Settings(app_env="test", gemini_api_key="test-key", max_research_loops=1)
     agents = ScriptedAgentBundle(
         fail_first_critique=False,
