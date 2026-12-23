@@ -28,7 +28,7 @@ from app.config import get_settings
 from app.db.models import JobStatus, ResearchJob, Source
 from app.db.session import get_db
 from app.logging_config import redact_secrets
-from app.services.event_bus import JobEventBus
+from app.services.event_bus import JobEventBus, is_valid_stream_cursor
 from app.services.rate_limit import (
     RateLimitUnavailableError,
     check_and_increment_daily_quota,
@@ -144,7 +144,11 @@ async def read_daily_quota(
     """Return the caller's remaining free daily research runs (stricter of IP and session)."""
     settings = get_settings()
     session_id = _parse_session_id(x_session_id)
-    client_ip = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
     ip_quota = await get_quota_status(
         redis_client,
         f"ip:{client_ip}",
@@ -189,6 +193,11 @@ async def create_job(
     """Create a research job and enqueue it asynchronously on the ARQ worker."""
     settings = get_settings()
     session_id = _parse_session_id(x_session_id)
+    if session_id is None and settings.app_env != "test":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="X-Synapse-Session-Id header is required.",
+        )
 
     try:
         byok_creds = validate_byok_headers(x_llm_key, x_llm_provider)
@@ -198,7 +207,11 @@ async def create_job(
             detail=str(exc),
         ) from exc
 
-    client_ip = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
     ip_scope = f"ip:{client_ip}"
     session_scope = f"session:{session_id}" if session_id is not None else None
     charged_scopes: list[str] = []
@@ -439,6 +452,11 @@ async def list_job_events(
 ) -> JobEventListResponse:
     """Return persisted job events as JSON, optionally resuming after last_event_id."""
     session_id = _parse_session_id(x_session_id)
+    if not is_valid_stream_cursor(last_event_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid last_event_id cursor format. Expected Redis stream ID '<ms>-<seq>'.",
+        )
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
@@ -470,7 +488,13 @@ async def approve_sources(
 ) -> ApproveSourcesResponse:
     """Approve human-selected sources for an AWAITING_REVIEW job and enqueue resume."""
     session_id = _parse_session_id(x_session_id)
-    job = await db.get(ResearchJob, job_id)
+    job = (
+        await db.execute(
+            select(ResearchJob)
+            .where(ResearchJob.id == job_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
     _enforce_job_owner(job, session_id)
@@ -598,26 +622,60 @@ async def stream_job_events(
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
 ) -> StreamingResponse:
     """Stream real-time job progress over SSE with durable Last-Event-ID replay."""
+    settings = get_settings()
     session_id = _parse_session_id(x_session_id)
+    cursor = last_event_id_query or last_event_id_header
+    if not is_valid_stream_cursor(cursor):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid Last-Event-ID cursor format. Expected Redis stream ID '<ms>-<seq>'.",
+        )
+
     job = await db.get(ResearchJob, job_id)
     if job is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
     _enforce_job_owner(job, session_id)
 
-    cursor = last_event_id_query or last_event_id_header
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
+    caller_key = f"session:{session_id}" if session_id is not None else f"ip:{client_ip}"
+    active_counts: dict[str, int] | None = getattr(request.app.state, "active_sse_counts", None)
+    if active_counts is None:
+        active_counts = {}
+        request.app.state.active_sse_counts = active_counts
+
+    current_streams = active_counts.get(caller_key, 0)
+    if current_streams >= settings.max_concurrent_sse_streams:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent event streams open for this client.",
+            headers={"Retry-After": "10"},
+        )
+    active_counts[caller_key] = current_streams + 1
 
     async def _event_stream() -> AsyncGenerator[str, None]:
-        async for item in event_bus.subscribe(
-            job_id,
-            last_event_id=cursor,
-            stop_on_pause=stop_on_pause,
-        ):
-            if await request.is_disconnected():
-                break
-            if item is None:
-                yield ": heartbeat\n\n"
+        try:
+            async for item in event_bus.subscribe(
+                job_id,
+                last_event_id=cursor,
+                max_duration_s=settings.sse_max_duration_seconds,
+                stop_on_pause=stop_on_pause,
+            ):
+                if await request.is_disconnected():
+                    break
+                if item is None:
+                    yield ": heartbeat\n\n"
+                else:
+                    yield item.to_sse()
+        finally:
+            remaining = active_counts.get(caller_key, 1) - 1
+            if remaining <= 0:
+                active_counts.pop(caller_key, None)
             else:
-                yield item.to_sse()
+                active_counts[caller_key] = remaining
 
     return StreamingResponse(
         _event_stream(),

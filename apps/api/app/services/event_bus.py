@@ -11,6 +11,7 @@ from typing import Any
 import redis.asyncio as redis
 import structlog
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -43,10 +44,17 @@ def _parse_stream_id(stream_id: str) -> tuple[int, int] | None:
     parts = stream_id.strip().split("-", 1)
     if len(parts) != 2:
         return None
-    try:
-        return int(parts[0]), int(parts[1])
-    except ValueError:
+    if not (parts[0].isdigit() and parts[1].isdigit()):
         return None
+    return int(parts[0]), int(parts[1])
+
+
+def is_valid_stream_cursor(cursor: str | None) -> bool:
+    """Return True if cursor is empty, '0', or a valid Redis Stream ID (<ms>-<seq>)."""
+    cleaned = (cursor or "").strip()
+    if cleaned in {"", "0", "0-0"}:
+        return True
+    return _parse_stream_id(cleaned) is not None
 
 
 def _is_after_cursor(candidate_id: str, cursor_id: str) -> bool:
@@ -308,6 +316,7 @@ class JobEventBus:
         last_event_id: str | None = None,
         block_ms: int = 2000,
         heartbeat_interval_s: float = 15.0,
+        max_duration_s: float = 1800.0,
         stop_on_pause: bool = True,
         stop_event_types: Collection[str] | None = None,
     ) -> AsyncGenerator[StreamEvent | None, None]:
@@ -327,14 +336,23 @@ class JobEventBus:
             )
         )
 
+        raw_cursor = (last_event_id or "").strip()
+        safe_cursor = raw_cursor if is_valid_stream_cursor(raw_cursor) else ""
+        if raw_cursor and not safe_cursor:
+            logger.warning(
+                "event_bus_invalid_cursor_reset",
+                job_id=job_id_str,
+                cursor=raw_cursor[:64],
+            )
         seen_ids: set[str] = set()
-        cursor = (last_event_id or "").strip() or "0-0"
+        cursor = safe_cursor or "0-0"
 
         # Phase 1: Durable catch-up replay
-        history = await self.list_events(job_uuid, last_event_id=last_event_id)
+        history = await self.list_events(job_uuid, last_event_id=safe_cursor or None)
         for event in history:
             seen_ids.add(event.id)
-            cursor = event.id
+            if _parse_stream_id(event.id) is not None:
+                cursor = event.id
             yield event
             if event.event_type in effective_stops:
                 return
@@ -347,20 +365,42 @@ class JobEventBus:
 
         # Phase 2: Live tail via Redis Streams XREAD
         key = stream_key_for_job(job_id_str)
-        last_heartbeat = time.monotonic()
+        started_at = time.monotonic()
+        last_heartbeat = started_at
+        consecutive_redis_errors = 0
 
         try:
             while True:
-                response = await self._redis.xread(
-                    {key: cursor},
-                    block=block_ms,
-                    count=50,
-                )
+                if time.monotonic() - started_at >= max_duration_s:
+                    logger.info("event_bus_stream_max_duration_reached", job_id=job_id_str)
+                    return
+
+                try:
+                    response = await self._redis.xread(
+                        {key: cursor},
+                        block=block_ms,
+                        count=50,
+                    )
+                    consecutive_redis_errors = 0
+                except RedisError as exc:
+                    consecutive_redis_errors += 1
+                    logger.warning(
+                        "event_bus_redis_xread_failed",
+                        job_id=job_id_str,
+                        attempt=consecutive_redis_errors,
+                        error=str(exc),
+                    )
+                    if consecutive_redis_errors >= 3:
+                        return
+                    await asyncio.sleep(1.0)
+                    continue
+
                 if response:
                     for _, entries in response:
                         for entry_id, raw_fields in entries:
                             event = self._decode_redis_entry(job_id_str, entry_id, raw_fields)
-                            cursor = event.id
+                            if _parse_stream_id(event.id) is not None:
+                                cursor = event.id
                             if event.id in seen_ids:
                                 continue
                             seen_ids.add(event.id)

@@ -89,6 +89,8 @@ export interface CitationVerificationReport {
   mismatched_external_ids: string[];
   uncited_findings_count: number;
   invalid_hypothesis_external_ids: string[];
+  unverified_quotes_count?: number;
+  unverified_quote_chunk_ids?: string[];
   integrity_ratio: number;
   passed: boolean;
 }

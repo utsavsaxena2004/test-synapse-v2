@@ -1,0 +1,107 @@
+name: Synapse v2.1 CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  api-lint-and-test:
+    name: API (Ruff + Alembic + Pytest)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: synapse
+          POSTGRES_PASSWORD: synapse_dev_password
+          POSTGRES_DB: synapse
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U synapse -d synapse"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://synapse:synapse_dev_password@127.0.0.1:5432/synapse
+      REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sync API dependencies
+        run: uv sync --directory apps/api --frozen
+      - name: Run Ruff lint
+        run: uv run --directory apps/api ruff check .
+      - name: Run Alembic migrations
+        run: uv run --directory apps/api alembic upgrade head
+      - name: Run API pytest suite
+        run: uv run --directory apps/api pytest -v
+
+  mcp-test:
+    name: MCP Research Tools (Pytest)
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sync MCP dependencies
+        run: uv sync --directory packages/mcp-research-tools --frozen
+      - name: Run MCP pytest suite
+        run: uv run --directory packages/mcp-research-tools pytest -v
+
+  web-verify:
+    name: Web (Typecheck + Test + Build)
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_API_BASE_URL: https://api.synapse.example.com
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies
+        run: npm --prefix apps/web ci
+      - name: Typecheck
+        run: npm --prefix apps/web run typecheck
+      - name: Run unit tests
+        run: npm --prefix apps/web run test
+      - name: Build production standalone bundle
+        run: npm --prefix apps/web run build

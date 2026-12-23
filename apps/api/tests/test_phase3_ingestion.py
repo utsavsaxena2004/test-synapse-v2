@@ -64,6 +64,8 @@ async def test_pdf_ingestor_enforces_size_limit() -> None:
         "http://169.254.169.254/latest/meta-data/",
         "http://10.0.0.1/internal.pdf",
         "ftp://arxiv.org/pdf/2401.00001.pdf",
+        "http://93.184.216.34:6379/paper.pdf",
+        "https://user:pass@93.184.216.34/paper.pdf",
     ],
 )
 async def test_pdf_ingestor_blocks_ssrf_urls(unsafe_url: str) -> None:
@@ -82,8 +84,37 @@ async def test_pdf_ingestor_blocks_redirect_to_loopback() -> None:
         )
     )
     ingestor = DoclingPDFIngestor()
-    with pytest.raises(PDFIngestionError, match="non-public|loopback|blocked|private"):
+    with pytest.raises(PDFIngestionError, match="non-public|loopback|blocked|private|port"):
         await ingestor.download_pdf_bytes(start_url)
+
+
+@respx.mock
+async def test_pdf_ingestor_blocks_https_to_http_downgrade_and_pins_ip() -> None:
+    from app.rag.ingestion import _build_pinned_request_parts, _safe_log_url
+
+    start_url = "https://93.184.216.34/paper.pdf"
+    respx.get(start_url).mock(
+        return_value=httpx.Response(
+            302,
+            headers={"Location": "http://93.184.216.34/paper.pdf"},
+        )
+    )
+    ingestor = DoclingPDFIngestor()
+    with pytest.raises(PDFIngestionError, match="downgrade"):
+        await ingestor.download_pdf_bytes(start_url)
+
+    pinned_url, headers, extensions = _build_pinned_request_parts(
+        "https://arxiv.org/pdf/2401.00001.pdf",
+        "arxiv.org",
+        443,
+        "128.84.21.199",
+    )
+    assert pinned_url == "https://128.84.21.199/pdf/2401.00001.pdf"
+    assert headers == {"Host": "arxiv.org"}
+    assert extensions == {"sni_hostname": "arxiv.org"}
+    assert _safe_log_url("https://user:secret@example.com/a.pdf?token=xyz#p1") == (
+        "https://example.com/a.pdf"
+    )
 
 
 async def test_hash_embedding_service_produces_unit_768_vectors() -> None:

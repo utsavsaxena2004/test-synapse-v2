@@ -119,10 +119,8 @@ def _papers_from_payload(payload: dict[str, Any]) -> list[CandidateSource]:
         raw_url = str(paper.get("url") or paper.get("pdf_url") or "").strip()
         safe_url = _safe_http_url(raw_url)
         safe_pdf_url = _safe_http_url(paper.get("pdf_url"))
-        if not source_id or not title:
+        if not source_id or not title or not safe_url:
             continue
-        if not safe_url:
-            safe_url = f"https://synapse.local/{source_type}/{source_id}"
 
         candidates.append(
             CandidateSource(

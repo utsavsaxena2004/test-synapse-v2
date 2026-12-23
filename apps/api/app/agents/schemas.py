@@ -133,6 +133,8 @@ class CitationVerificationReport(BaseModel):
     mismatched_external_ids: list[str] = Field(default_factory=list)
     uncited_findings_count: int = Field(ge=0)
     invalid_hypothesis_external_ids: list[str] = Field(default_factory=list)
+    unverified_quotes_count: int = Field(default=0, ge=0)
+    unverified_quote_chunk_ids: list[str] = Field(default_factory=list)
     integrity_ratio: float = Field(..., ge=0.0, le=1.0)
     passed: bool
 

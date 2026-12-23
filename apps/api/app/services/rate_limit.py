@@ -73,14 +73,26 @@ def validate_session_id_header(raw_header: str | None) -> str | None:
     return cleaned
 
 
-def extract_client_ip(request: Any, *, trust_proxy_headers: bool = False) -> str:
-    """Extract caller IP, trusting X-Forwarded-For only behind a known reverse proxy."""
+def extract_client_ip(
+    request: Any,
+    *,
+    trust_proxy_headers: bool = False,
+    trusted_proxy_hops: int = 1,
+) -> str:
+    """Extract caller IP, trusting X-Forwarded-For from the right behind trusted proxies."""
+    import ipaddress
+
     if trust_proxy_headers:
         forwarded = request.headers.get("x-forwarded-for", "")
         if forwarded:
-            first_hop = forwarded.split(",", 1)[0].strip()
-            if first_hop:
-                return first_hop[:64]
+            hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if hops:
+                idx = max(0, len(hops) - max(1, trusted_proxy_hops))
+                candidate = hops[idx]
+                try:
+                    return str(ipaddress.ip_address(candidate))
+                except ValueError:
+                    logger.warning("invalid_forwarded_for_ip", candidate=candidate[:64])
     client = getattr(request, "client", None)
     host = getattr(client, "host", None)
     return str(host)[:64] if host else "unknown"

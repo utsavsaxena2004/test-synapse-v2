@@ -1,11 +1,35 @@
 from __future__ import annotations
 
+import re
+
 from app.agents.schemas import (
     CitationVerificationReport,
     SynthesisOutput,
     TheoristOutput,
 )
 from app.rag.schemas import RetrievedChunk
+
+_WS_RE = re.compile(r"\s+")
+_ELLIPSIS_SPLIT_RE = re.compile(r"(?:\.\.\.|…)+")
+
+
+def _normalize_quote_text(text: str) -> str:
+    collapsed = _WS_RE.sub(" ", text.lower()).strip()
+    return collapsed.strip(" \"'`“”‘’.,;:")
+
+
+def _quote_supported_in_content(quote: str, content: str) -> bool:
+    norm_content = _normalize_quote_text(content)
+    if not norm_content:
+        return False
+    segments = [
+        _normalize_quote_text(seg)
+        for seg in _ELLIPSIS_SPLIT_RE.split(quote)
+    ]
+    non_empty = [seg for seg in segments if len(seg) >= 4]
+    if not non_empty:
+        return _normalize_quote_text(quote) in norm_content
+    return all(seg in norm_content for seg in non_empty)
 
 
 def verify_citations(
@@ -15,7 +39,7 @@ def verify_citations(
     *,
     min_integrity_ratio: float = 0.85,
 ) -> CitationVerificationReport:
-    """Deterministically verify all citations against retrieved PostgreSQL chunks."""
+    """Deterministically verify all citations and quote excerpts against retrieved chunks."""
     chunk_by_id: dict[str, RetrievedChunk] = {
         str(chunk.chunk_id): chunk for chunk in retrieved_chunks
     }
@@ -25,6 +49,8 @@ def verify_citations(
     valid_count = 0
     invalid_chunk_ids: list[str] = []
     mismatched_external_ids: list[str] = []
+    unverified_quotes_count = 0
+    unverified_quote_chunk_ids: list[str] = []
     uncited_findings = 0
 
     for finding in synthesis.findings:
@@ -45,6 +71,12 @@ def verify_citations(
                 )
                 continue
 
+            if not _quote_supported_in_content(citation.supporting_quote, chunk.content):
+                unverified_quotes_count += 1
+                if citation.chunk_id not in unverified_quote_chunk_ids:
+                    unverified_quote_chunk_ids.append(citation.chunk_id)
+                continue
+
             valid_count += 1
 
     invalid_hypothesis_ids: list[str] = []
@@ -61,6 +93,7 @@ def verify_citations(
         and integrity_ratio >= min_integrity_ratio
         and not invalid_chunk_ids
         and not mismatched_external_ids
+        and not unverified_quote_chunk_ids
         and not invalid_hypothesis_ids
     )
 
@@ -71,6 +104,8 @@ def verify_citations(
         mismatched_external_ids=mismatched_external_ids,
         uncited_findings_count=uncited_findings,
         invalid_hypothesis_external_ids=invalid_hypothesis_ids,
+        unverified_quotes_count=unverified_quotes_count,
+        unverified_quote_chunk_ids=unverified_quote_chunk_ids,
         integrity_ratio=integrity_ratio,
         passed=passed,
     )

@@ -179,24 +179,48 @@ def _parse_pdf_file_sync(
 
 MAX_PDF_REDIRECTS = 3
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_ALLOWED_PDF_PORTS = frozenset({80, 443})
 
 
-async def validate_safe_pdf_url(url: str) -> str:
-    """Validate that url is http/https and resolves strictly to global (non-internal) IPs."""
+def _safe_log_url(url: str) -> str:
+    """Return URL stripped of credentials, query string, and fragment for safe logging."""
+    from urllib.parse import urlparse, urlunparse
+
+    try:
+        parsed = urlparse(url.strip())
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port_part = f":{parsed.port}" if parsed.port else ""
+        return urlunparse((parsed.scheme, f"{host}{port_part}", parsed.path, "", "", ""))
+    except Exception:
+        return "<invalid-url>"
+
+
+async def resolve_and_validate_pdf_target(url: str) -> tuple[str, str, int, str]:
+    """Validate URL safety and return (clean_url, hostname, port, pinned_global_ip)."""
     import ipaddress
     import socket
     from urllib.parse import urlparse
 
-    parsed = urlparse(url.strip())
+    clean_url = url.strip()
+    parsed = urlparse(clean_url)
     if parsed.scheme not in {"http", "https"}:
         raise PDFIngestionError(
             f"Blocked disallowed URL scheme '{parsed.scheme or 'none'}'; only http/https allowed."
         )
+    if parsed.username is not None or parsed.password is not None:
+        raise PDFIngestionError("Blocked PDF URL containing embedded user credentials.")
+
     hostname = parsed.hostname
     if not hostname:
         raise PDFIngestionError("PDF URL is missing a valid hostname.")
 
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    if port not in _ALLOWED_PDF_PORTS:
+        raise PDFIngestionError(
+            f"Blocked disallowed port {port} in PDF URL; only ports 80 and 443 are allowed."
+        )
 
     # Check literal IPs directly before DNS resolution
     try:
@@ -209,7 +233,7 @@ async def validate_safe_pdf_url(url: str) -> str:
             raise PDFIngestionError(
                 f"Blocked non-public IP address '{literal_ip}' in PDF download URL."
             )
-        return url.strip()
+        return clean_url, hostname, port, str(literal_ip)
 
     try:
         infos = await asyncio.get_running_loop().getaddrinfo(
@@ -223,6 +247,7 @@ async def validate_safe_pdf_url(url: str) -> str:
     if not infos:
         raise PDFIngestionError(f"Hostname '{hostname}' did not resolve to any IP address.")
 
+    validated_ips: list[str] = []
     for info in infos:
         sockaddr = info[4]
         ip_str = sockaddr[0]
@@ -234,8 +259,37 @@ async def validate_safe_pdf_url(url: str) -> str:
             raise PDFIngestionError(
                 f"Blocked PDF URL resolving to non-public IP '{ip_obj}' ({hostname})."
             )
+        validated_ips.append(str(ip_obj))
 
-    return url.strip()
+    return clean_url, hostname, port, validated_ips[0]
+
+
+async def validate_safe_pdf_url(url: str) -> str:
+    """Validate that url is http/https, port 80/443, credential-free, and globally routable."""
+    clean_url, _hostname, _port, _pinned_ip = await resolve_and_validate_pdf_target(url)
+    return clean_url
+
+
+def _build_pinned_request_parts(
+    url: str,
+    hostname: str,
+    port: int,
+    pinned_ip: str,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Rewrite URL host to pinned_ip while preserving Host header and TLS SNI."""
+    from urllib.parse import urlparse, urlunparse
+
+    parsed = urlparse(url)
+    if hostname == pinned_ip:
+        return url, {}, {}
+
+    formatted_ip = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    default_port = 443 if parsed.scheme == "https" else 80
+    netloc = formatted_ip if port == default_port else f"{formatted_ip}:{port}"
+    pinned_url = urlunparse(parsed._replace(netloc=netloc))
+    host_header = hostname if port == default_port else f"{hostname}:{port}"
+    extensions: dict[str, Any] = {"sni_hostname": hostname} if parsed.scheme == "https" else {}
+    return pinned_url, {"Host": host_header}, extensions
 
 
 class DoclingPDFIngestor:
@@ -257,7 +311,7 @@ class DoclingPDFIngestor:
         self._url_validator = url_validator or validate_safe_pdf_url
 
     async def download_pdf_bytes(self, pdf_url: str) -> bytes:
-        from urllib.parse import urljoin
+        from urllib.parse import urljoin, urlparse
 
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(
@@ -266,19 +320,48 @@ class DoclingPDFIngestor:
             headers={"User-Agent": "Synapse-Research-Ingestor/2.1"},
         )
         current_url = pdf_url
+        prev_scheme: str | None = None
         try:
             for _hop in range(MAX_PDF_REDIRECTS + 1):
-                current_url = await self._url_validator(current_url)
+                req_headers: dict[str, str] = {}
+                req_extensions: dict[str, Any] = {}
+                if self._url_validator is validate_safe_pdf_url:
+                    (
+                        current_url,
+                        hostname,
+                        port,
+                        pinned_ip,
+                    ) = await resolve_and_validate_pdf_target(current_url)
+                    req_url, req_headers, req_extensions = _build_pinned_request_parts(
+                        current_url,
+                        hostname,
+                        port,
+                        pinned_ip,
+                    )
+                else:
+                    current_url = await self._url_validator(current_url)
+                    req_url = current_url
+
+                current_scheme = urlparse(current_url).scheme.lower()
+                if prev_scheme == "https" and current_scheme == "http":
+                    raise PDFIngestionError(
+                        "Blocked insecure HTTPS-to-HTTP redirect downgrade during PDF download."
+                    )
+                prev_scheme = current_scheme
+
                 async with client.stream(
                     "GET",
-                    current_url,
+                    req_url,
+                    headers=req_headers or None,
+                    extensions=req_extensions or None,
                     follow_redirects=False,
                 ) as response:
                     if response.status_code in _REDIRECT_STATUSES:
                         location = response.headers.get("location")
                         if not location:
                             raise PDFIngestionError(
-                                f"Redirect response missing Location header from {current_url}"
+                                "Redirect response missing Location header from "
+                                f"{_safe_log_url(current_url)}"
                             )
                         current_url = urljoin(current_url, location)
                         continue
@@ -300,14 +383,17 @@ class DoclingPDFIngestor:
                     f"PDF download exceeded max redirect hops ({MAX_PDF_REDIRECTS})."
                 )
         except httpx.HTTPError as exc:
-            raise PDFIngestionError(f"Failed to download PDF from {current_url}: {exc}") from exc
+            raise PDFIngestionError(
+                f"Failed to download PDF from {_safe_log_url(current_url)}: {exc}"
+            ) from exc
         finally:
             if owns_client:
                 await client.aclose()
 
         if not data.lstrip()[:5].startswith(b"%PDF-"):
             raise PDFIngestionError(
-                f"Downloaded payload from {current_url} is not a valid PDF (missing %PDF- header)"
+                f"Downloaded payload from {_safe_log_url(current_url)} "
+                "is not a valid PDF (missing %PDF- header)"
             )
         return data
 
@@ -335,8 +421,9 @@ class DoclingPDFIngestor:
             await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
 
     async def ingest_url(self, pdf_url: str) -> list[ParsedChunk]:
-        logger.info("pdf_download_started", pdf_url=pdf_url)
+        safe_url = _safe_log_url(pdf_url)
+        logger.info("pdf_download_started", pdf_url=safe_url)
         pdf_bytes = await self.download_pdf_bytes(pdf_url)
         chunks = await self.parse_pdf_bytes(pdf_bytes)
-        logger.info("pdf_ingested_docling", pdf_url=pdf_url, chunk_count=len(chunks))
+        logger.info("pdf_ingested_docling", pdf_url=safe_url, chunk_count=len(chunks))
         return chunks

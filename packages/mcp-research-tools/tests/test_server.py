@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 import respx
 from mcp import Client
@@ -123,10 +125,41 @@ def test_validate_readonly_cypher_blocks_parameterless_call() -> None:
         validate_readonly_cypher,
     )
 
-    with pytest.raises(CypherReadOnlyViolation):
-        validate_readonly_cypher("CALL db.labels")
-    with pytest.raises(CypherReadOnlyViolation):
-        validate_readonly_cypher("CALL apoc.export.all RETURN 1")
+    blocked = [
+        "CALL db.labels",
+        "CALL apoc.export.all RETURN 1",
+        "CALL `apoc.cypher.doIt`('CREATE (n)', {}) YIELD value RETURN value",
+        "CALL `apoc`.`cypher`.`doIt`('CREATE (n)', {}) YIELD value RETURN value",
+        "CALL /* hi */ `dbms.shutdown`() RETURN 1",
+        "CALL `db.labels`() YIELD label RETURN label",
+        "UNWIND range(1, 1000000000) AS x RETURN x",
+    ]
+    for q in blocked:
+        with pytest.raises(CypherReadOnlyViolation):
+            validate_readonly_cypher(q)
 
-    # Subquery CALL { ... } must remain allowed
+    # Subquery CALL { ... } and safe small range() remain allowed
     assert validate_readonly_cypher("CALL { MATCH (n) RETURN n } RETURN n")
+    assert validate_readonly_cypher("UNWIND range(1, 10) AS x RETURN x")
+
+
+async def test_run_readonly_cypher_sets_query_timeout() -> None:
+    from neo4j import Query
+
+    from mcp_research_tools.schemas import CypherQueryInput
+    from mcp_research_tools.tools.neo4j_readonly import run_readonly_cypher
+
+    seen: list[object] = []
+
+    class _FakeDriver:
+        async def execute_query(self, query: object, **_kwargs: object) -> tuple[list[Any], Any, Any]:
+            seen.append(query)
+            return ([{"n": 1}], None, None)
+
+    resp = await run_readonly_cypher(
+        CypherQueryInput(cypher="MATCH (n) RETURN n LIMIT 1"),
+        driver=_FakeDriver(),
+    )
+    assert resp.row_count == 1
+    assert isinstance(seen[0], Query)
+    assert seen[0].timeout == 5.0

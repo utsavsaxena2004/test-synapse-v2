@@ -142,3 +142,50 @@ def test_critic_verdict_deduplicates_follow_up_queries() -> None:
         rationale="Needs stronger benchmark coverage before passing.",
     )
     assert verdict.follow_up_queries == ["GraphRAG benchmarks", "RRF evaluation"]
+
+
+def test_verify_citations_checks_supporting_quote_containment() -> None:
+    c1 = _chunk("2601.10001", "Hybrid RAG Study")
+
+    # Ellipsis-trimmed real quote passes
+    valid_synthesis = SynthesisOutput(
+        executive_summary="Ellipsis-trimmed quotes present in the chunk should verify cleanly.",
+        findings=[
+            EvidenceFinding(
+                claim="RRF improves recall across scientific benchmarks.",
+                citations=[
+                    CitationRef(
+                        chunk_id=str(c1.chunk_id),
+                        external_id=c1.external_id,
+                        source_title=c1.source_title,
+                        supporting_quote="Hybrid retrieval...scientific benchmarks.",
+                    )
+                ],
+                confidence=0.9,
+            )
+        ],
+    )
+    assert verify_citations([c1], valid_synthesis).passed is True
+
+    # Fabricated quote against a real chunk_id/external_id fails deterministically
+    fake_quote_synthesis = SynthesisOutput(
+        executive_summary="Testing detection of fabricated quotes inside real chunk IDs.",
+        findings=[
+            EvidenceFinding(
+                claim="RRF reduces latency by 99 percent.",
+                citations=[
+                    CitationRef(
+                        chunk_id=str(c1.chunk_id),
+                        external_id=c1.external_id,
+                        source_title=c1.source_title,
+                        supporting_quote="Completely fabricated claim absent from chunk text.",
+                    )
+                ],
+                confidence=0.9,
+            )
+        ],
+    )
+    report = verify_citations([c1], fake_quote_synthesis)
+    assert report.passed is False
+    assert report.unverified_quotes_count == 1
+    assert str(c1.chunk_id) in report.unverified_quote_chunk_ids

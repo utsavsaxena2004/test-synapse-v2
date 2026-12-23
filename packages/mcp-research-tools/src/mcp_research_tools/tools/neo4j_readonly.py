@@ -4,16 +4,20 @@ import re
 import time
 from typing import Any
 
-from neo4j import AsyncGraphDatabase, RoutingControl
+from neo4j import AsyncGraphDatabase, Query, RoutingControl
 
 from mcp_research_tools.config import MCPSettings, get_settings
 from mcp_research_tools.schemas import CypherQueryInput, CypherQueryResponse
 
-# Strips /* block comments */, // line comments, 'single', "double", and `backtick` literals
-_COMMENT_OR_LITERAL_RE = re.compile(
-    r"/\*.*?\*/|//[^\r\n]*|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"|`(?:``|[^`])*`",
+# Strips /* block comments */, // line comments, 'single', and "double" string literals,
+# preserving backtick-quoted identifiers so procedure allowlist checks cannot be bypassed.
+_COMMENT_OR_STRING_RE = re.compile(
+    r"/\*.*?\*/|//[^\r\n]*|'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"",
     re.DOTALL,
 )
+
+# Strips backtick-quoted identifiers as well (used after procedure scanning for keyword checks).
+_BACKTICK_IDENT_RE = re.compile(r"`(?:``|[^`])*`")
 
 # Mutating / admin / file-loading Cypher keywords (checked on stripped query)
 _FORBIDDEN_KEYWORDS_RE = re.compile(
@@ -24,11 +28,20 @@ _FORBIDDEN_KEYWORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Procedure calls: CALL some.proc or CALL some.proc(...)  (ignores CALL { ... } subqueries)
+# Procedure calls: CALL proc, CALL ns.proc(...), or CALL `apoc`.`cypher`.`doIt`(...)
+# (ignores CALL { ... } subqueries)
 _PROCEDURE_CALL_RE = re.compile(
-    r"\bCALL\s+(?!\{)([A-Za-z_][A-Za-z0-9_.]*)",
+    r"\bCALL\s+(?!\{)((?:`(?:``|[^`])*`|[A-Za-z_][A-Za-z0-9_]*)"
+    r"(?:\s*\.\s*(?:`(?:``|[^`])*`|[A-Za-z_][A-Za-z0-9_]*))*)",
     re.IGNORECASE,
 )
+
+# Guard against trivial memory/CPU exhaustion like UNWIND range(1, 1000000000)
+_LARGE_RANGE_RE = re.compile(
+    r"\brange\s*\(\s*-?\d+\s*,\s*(-?\d+)",
+    re.IGNORECASE,
+)
+MAX_RANGE_UPPER_BOUND = 10_000
 
 ALLOWED_READONLY_PROCEDURES = frozenset(
     {
@@ -52,14 +65,46 @@ class Neo4jConfigError(RuntimeError):
     """Raised when Neo4j credentials are missing."""
 
 
+def _normalize_procedure_name(raw_name: str) -> str:
+    parts = [part.strip() for part in raw_name.split(".")]
+    cleaned: list[str] = []
+    for part in parts:
+        if part.startswith("`") and part.endswith("`") and len(part) >= 2:
+            part = part[1:-1].replace("``", "`")
+        cleaned.append(part.strip().lower())
+    return ".".join(cleaned)
+
+
 def validate_readonly_cypher(cypher: str) -> str:
     """Validate that a Cypher query is strictly read-only. Returns stripped query."""
     cleaned = cypher.strip()
     if not cleaned:
         raise CypherReadOnlyViolation("Cypher query cannot be empty.")
 
-    # Replace comments & literals with spaces so string data does not cause false positives
-    sanitized = _COMMENT_OR_LITERAL_RE.sub(" ", cleaned)
+    # Preserve backticks during procedure scanning so CALL `apoc.cypher.doIt` is caught
+    no_comments_or_strings = _COMMENT_OR_STRING_RE.sub(" ", cleaned)
+    for proc_match in _PROCEDURE_CALL_RE.finditer(no_comments_or_strings):
+        raw_proc = proc_match.group(1)
+        proc_name = _normalize_procedure_name(raw_proc)
+        if "`" in raw_proc or proc_name not in ALLOWED_READONLY_PROCEDURES:
+            raise CypherReadOnlyViolation(
+                f"Procedure call '{raw_proc}' is not in the read-only allowlist."
+            )
+
+    # Also reject any unexpected backtick-quoted token immediately after CALL
+    if re.search(r"\bCALL\s+`", no_comments_or_strings, re.IGNORECASE):
+        raise CypherReadOnlyViolation("Backtick-quoted procedure calls are forbidden.")
+
+    for range_match in _LARGE_RANGE_RE.finditer(no_comments_or_strings):
+        upper = abs(int(range_match.group(1)))
+        if upper > MAX_RANGE_UPPER_BOUND:
+            raise CypherReadOnlyViolation(
+                f"range() upper bound {upper} exceeds read-only safety limit "
+                f"({MAX_RANGE_UPPER_BOUND})."
+            )
+
+    # Strip backtick identifiers before keyword scanning so property names like `set` work
+    sanitized = _BACKTICK_IDENT_RE.sub(" ", no_comments_or_strings)
 
     # Disallow chained statements (allow a single optional trailing semicolon)
     without_trailing_semi = sanitized.rstrip()
@@ -72,13 +117,6 @@ def validate_readonly_cypher(cypher: str) -> str:
         raise CypherReadOnlyViolation(
             f"Write or administrative Cypher clause '{match.group(0).upper()}' is forbidden."
         )
-
-    for proc_match in _PROCEDURE_CALL_RE.finditer(without_trailing_semi):
-        proc_name = proc_match.group(1).lower()
-        if proc_name not in ALLOWED_READONLY_PROCEDURES:
-            raise CypherReadOnlyViolation(
-                f"Procedure call '{proc_match.group(1)}' is not in the read-only allowlist."
-            )
 
     if not re.search(r"\bRETURN\b", without_trailing_semi, re.IGNORECASE):
         raise CypherReadOnlyViolation("Read-only Cypher queries must contain a RETURN clause.")
@@ -129,8 +167,9 @@ async def run_readonly_cypher(
         )
 
     try:
+        query_obj = Query(safe_query, timeout=cfg.neo4j_query_timeout_seconds)
         records, _, _ = await driver.execute_query(
-            safe_query,
+            query_obj,
             parameters_=params.parameters,
             routing_=RoutingControl.READ,
         )

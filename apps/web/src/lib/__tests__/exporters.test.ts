@@ -203,4 +203,65 @@ describe("Phase 3 - BibTeX & Markdown Exporters", () => {
     assert.match(csv, /"'@HYPERLINK/);
     assert.match(csv, /"'\t=1\+1"/);
   });
+
+  it("sanitizes malicious URLs and escapes brackets in Markdown References", () => {
+    const job: JobDetail = {
+      id: "job-md-sec",
+      topic: "Security Test",
+      status: "completed",
+      config: {},
+      loop_count: 0,
+      evidence_score: 8.0,
+      total_tokens: 100,
+      estimated_cost_usd: "0.001",
+      error_message: null,
+      created_at: "2026-11-29T12:00:00Z",
+      updated_at: "2026-11-29T12:00:00Z",
+      sources: [
+        makeSource({
+          external_id: "web:evil",
+          source_type: "web",
+          title: "Evil [Link](https://bad.example)\nNext",
+          authors: ["Mallory [Author]"],
+          url: "javascript:alert(1)",
+        }),
+        makeSource({
+          id: "s-parens",
+          external_id: "arxiv:2601.99999",
+          title: "Paren URL Paper",
+          url: "https://example.com/paper_(v2)",
+        }),
+      ],
+      final_report: {
+        topic: "Security Test",
+        executive_summary: "Testing safe Markdown reference export.",
+        findings: [],
+        hypotheses: [],
+        open_research_questions: [],
+        contradictions_or_gaps: [],
+        citation_verification: {
+          total_citations_checked: 0,
+          valid_citations: 0,
+          invalid_chunk_ids: [],
+          mismatched_external_ids: [],
+          uncited_findings_count: 0,
+          invalid_hypothesis_external_ids: [],
+          integrity_ratio: 1.0,
+          passed: true,
+        },
+        critic_verdict: {
+          passed: true,
+          evidence_score: 8.0,
+          rationale: "OK.",
+        },
+        loop_count: 0,
+        evidence_score: 8.0,
+      },
+    };
+    const md = generateMarkdownReport(job);
+    assert.doesNotMatch(md, /javascript:/i);
+    assert.match(md, /Evil \\\[Link\\\]\\\(https:\/\/bad\.example\\\) Next/);
+    assert.match(md, /Mallory \\\[Author\\\]/);
+    assert.match(md, /https:\/\/example\.com\/paper_%28v2%29/);
+  });
 });

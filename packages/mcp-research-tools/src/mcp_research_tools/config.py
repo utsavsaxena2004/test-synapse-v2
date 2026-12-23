@@ -50,6 +50,7 @@ class MCPSettings(BaseSettings):
     neo4j_user: str = "neo4j"
     neo4j_password: str | None = None
     neo4j_max_rows: int = Field(default=100, ge=1, le=500)
+    neo4j_query_timeout_seconds: float = Field(default=5.0, gt=0, le=30.0)
 
 
 @lru_cache(maxsize=1)

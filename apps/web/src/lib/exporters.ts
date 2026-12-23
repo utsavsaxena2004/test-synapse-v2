@@ -1,4 +1,15 @@
 import type { JobDetail, SourceItem } from "../types/synapse";
+import { safeHttpUrl } from "./formatters";
+
+export function escapeMarkdownText(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/([\\[\]()])/g, "\\$1");
+}
+
+function escapeMarkdownLinkUrl(url: string): string {
+  return url.replace(/\(/g, "%28").replace(/\)/g, "%29");
+}
 
 const STOP_WORDS = new Set([
   "a",
@@ -272,11 +283,19 @@ export function generateMarkdownReport(job: JobDetail): string {
     lines.push("## References", "");
     job.sources.forEach((src, idx) => {
       const authors =
-        src.authors && src.authors.length > 0 ? src.authors.join(", ") : "Unknown authors";
+        src.authors && src.authors.length > 0
+          ? src.authors.map(escapeMarkdownText).join(", ")
+          : "Unknown authors";
       const year = src.published_year ? ` (${src.published_year})` : "";
       const statusTag = src.approved_by_user ? "" : " *(Excluded)*";
+      const safeTitle = escapeMarkdownText(src.title);
+      const safeId = escapeMarkdownText(src.external_id.replace(/`/g, "'"));
+      const safeUrl = safeHttpUrl(src.url);
+      const refLink = safeUrl
+        ? `[\`${safeId}\`](${escapeMarkdownLinkUrl(safeUrl)})`
+        : `\`${safeId}\``;
       lines.push(
-        `${idx + 1}. **${src.title}**${year} — ${authors}. [\`${src.external_id}\`](${src.url})${statusTag}`,
+        `${idx + 1}. **${safeTitle}**${year} — ${authors}. ${refLink}${statusTag}`,
       );
     });
     lines.push("");

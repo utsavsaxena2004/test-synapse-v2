@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     byok_daily_job_limit: int = Field(default=30, ge=1, le=10000)
     byok_daily_chat_limit: int = Field(default=120, ge=1, le=10000)
     trust_proxy_headers: bool = False
+    trusted_proxy_hops: int = Field(default=1, ge=1, le=10)
+    max_concurrent_sse_streams: int = Field(default=10, ge=1, le=200)
+    sse_max_duration_seconds: float = Field(default=1800.0, ge=10.0, le=7200.0)
 
     @property
     def cors_origins_list(self) -> list[str]:
@@ -84,6 +87,10 @@ class Settings(BaseSettings):
             raise ValueError(
                 "At least one real LLM API key (GEMINI_API_KEY, OPENAI_API_KEY, or "
                 "ANTHROPIC_API_KEY) must be set in .env or environment variables."
+            )
+        if self.app_env == "production" and "*" in self.cors_origins_list:
+            raise ValueError(
+                "CORS_ORIGINS cannot contain '*' in production when credentials are enabled."
             )
         return self
 

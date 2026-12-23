@@ -874,3 +874,127 @@ async def test_chat_rate_limit_unverified_warning_and_cost_update(
         )
         get_settings.cache_clear()
 
+
+def test_extract_client_ip_right_to_left_blocks_xff_spoofing() -> None:
+    from types import SimpleNamespace
+
+    from app.services.rate_limit import extract_client_ip
+
+    req = SimpleNamespace(
+        headers={"x-forwarded-for": "1.2.3.4, 203.0.113.5"},
+        client=SimpleNamespace(host="10.0.0.2"),
+    )
+    assert extract_client_ip(req, trust_proxy_headers=False) == "10.0.0.2"
+    assert extract_client_ip(req, trust_proxy_headers=True, trusted_proxy_hops=1) == "203.0.113.5"
+    assert extract_client_ip(req, trust_proxy_headers=True, trusted_proxy_hops=2) == "1.2.3.4"
+
+    bad_req = SimpleNamespace(
+        headers={"x-forwarded-for": "not-an-ip"},
+        client=SimpleNamespace(host="10.0.0.3"),
+    )
+    assert extract_client_ip(bad_req, trust_proxy_headers=True, trusted_proxy_hops=1) == "10.0.0.3"
+
+
+def test_production_rejects_wildcard_cors_origins() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="CORS_ORIGINS"):
+        Settings(app_env="production", gemini_api_key="test-key", cors_origins="*")
+
+
+async def test_security_headers_sse_cursor_validation_and_prod_session_requirement(
+    v21_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from app.api.routes.chat import get_chat_agent, get_chat_retriever
+    from app.config import get_settings
+    from app.services.mcp_client import _papers_from_payload
+    from app.services.rate_limit import rate_limit_redis_key
+
+    app = v21_env["app"]
+    client: httpx.AsyncClient = v21_env["client"]
+    redis_client: redis.Redis = v21_env["redis"]
+    session_factory: async_sessionmaker[AsyncSession] = v21_env["session_factory"]
+
+    root_resp = await client.get("/")
+    assert root_resp.status_code == 200
+    assert root_resp.headers["x-content-type-options"] == "nosniff"
+    assert root_resp.headers["x-frame-options"] == "DENY"
+    assert root_resp.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert "camera=()" in root_resp.headers["permissions-policy"]
+
+    sess = f"sse-{uuid.uuid4().hex[:12]}"
+    job_id = v21_env["track"](uuid.uuid4())
+    async with session_factory() as session:
+        session.add(
+            ResearchJob(
+                id=job_id,
+                topic="Cursor Validation Test",
+                status=JobStatus.RUNNING,
+                owner_id=sess,
+                config_json={},
+            )
+        )
+        await session.commit()
+
+    bad_stream = await client.get(
+        f"/api/v1/jobs/{job_id}/stream",
+        params={"last_event_id": "garbage"},
+        headers={"X-Synapse-Session-Id": sess},
+    )
+    assert bad_stream.status_code == 422
+
+    bad_events = await client.get(
+        f"/api/v1/jobs/{job_id}/events",
+        params={"last_event_id": "garbage"},
+        headers={"X-Synapse-Session-Id": sess},
+    )
+    assert bad_events.status_code == 422
+
+    # Missing X-Synapse-Session-Id in production must return 422 BEFORE charging quota
+    day_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    ip_rl_key = rate_limit_redis_key("ip:127.0.0.1", day_str, bucket="jobs")
+    await redis_client.delete(ip_rl_key)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-for-env-validation")
+    monkeypatch.setenv("CORS_ORIGINS", "https://synapse.example.com")
+    get_settings.cache_clear()
+    try:
+        prod_resp = await client.post("/api/v1/jobs", json={"topic": "No session header test"})
+        assert prod_resp.status_code == 422
+        assert await redis_client.get(ip_rl_key) is None
+    finally:
+        get_settings.cache_clear()
+
+    # Chat route must not instantiate retriever/agent when job is missing (404)
+    called = False
+
+    def _should_not_run() -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("Dependency should not be instantiated for missing job")
+
+    app.dependency_overrides[get_chat_retriever] = _should_not_run
+    app.dependency_overrides[get_chat_agent] = _should_not_run
+    missing_chat = await client.post(
+        f"/api/v1/jobs/{uuid.uuid4()}/chat",
+        headers={"X-Synapse-Session-Id": sess},
+        json={"question": "Missing job check"},
+    )
+    assert missing_chat.status_code == 404
+    assert called is False
+
+    # _papers_from_payload skips papers lacking valid URLs instead of creating synapse.local links
+    assert (
+        _papers_from_payload(
+            {
+                "source": "arxiv",
+                "papers": [{"source_id": "2601.00001", "title": "No URL Paper"}],
+            }
+        )
+        == []
+    )
+
+

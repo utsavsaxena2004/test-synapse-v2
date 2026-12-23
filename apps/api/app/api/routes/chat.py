@@ -164,8 +164,6 @@ async def post_job_chat_message(
     payload: ChatMessageRequest,
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
-    retriever: Annotated[ChatRetrieverLike, Depends(get_chat_retriever)],
-    chat_agent: Annotated[ChatAgentLike, Depends(get_chat_agent)],
     redis_client: Annotated[Any, Depends(get_redis_client)],
     byok_creds: Annotated[tuple[str, str] | None, Depends(get_optional_byok_creds)],
     x_session_id: Annotated[str | None, Header(alias="X-Synapse-Session-Id")] = None,
@@ -184,7 +182,11 @@ async def post_job_chat_message(
             detail="Dossier chat is only available after the research job completes.",
         )
 
-    client_ip = extract_client_ip(request, trust_proxy_headers=settings.trust_proxy_headers)
+    client_ip = extract_client_ip(
+        request,
+        trust_proxy_headers=settings.trust_proxy_headers,
+        trusted_proxy_hops=settings.trusted_proxy_hops,
+    )
     ip_scope = f"ip:{client_ip}"
     session_scope = f"session:{session_id}" if session_id is not None else None
     try:
@@ -226,6 +228,20 @@ async def post_job_chat_message(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Rate limiter is temporarily unavailable. Please retry shortly.",
         ) from exc
+
+    overrides = getattr(request.app, "dependency_overrides", {})
+    retriever_factory = overrides.get(get_chat_retriever)
+    retriever: ChatRetrieverLike = (
+        retriever_factory()
+        if retriever_factory is not None
+        else get_chat_retriever(byok_creds)
+    )
+    agent_factory = overrides.get(get_chat_agent)
+    chat_agent: ChatAgentLike = (
+        agent_factory()
+        if agent_factory is not None
+        else get_chat_agent(byok_creds)
+    )
 
     history_rows = list(
         (
